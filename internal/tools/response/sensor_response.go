@@ -105,6 +105,16 @@ func RegisterTaskSensor() {
 	})
 }
 
+const (
+	memoryDumpExtension = "ext-dumper"
+	memoryDumpAction    = "request_dump"
+)
+
+// memoryDumpData is the ext-dumper request_dump payload for a full memory dump.
+func memoryDumpData(sid string) lc.Dict {
+	return lc.Dict{"sid": sid, "target": "memory"}
+}
+
 // RegisterMemoryDumpSensor registers the memory_dump_sensor tool
 func RegisterMemoryDumpSensor() {
 	tools.RegisterTool(&tools.ToolRegistration{
@@ -113,7 +123,7 @@ func RegisterMemoryDumpSensor() {
 		Profile:     "threat_response",
 		RequiresOID: true,
 		Schema: mcp.NewTool("memory_dump_sensor",
-			mcp.WithDescription("Trigger a full memory dump of a sensor via the dumper service"),
+			mcp.WithDescription("Trigger a full memory dump of a sensor via the ext-dumper extension (the org must be subscribed to it; Windows sensors only)"),
 			mcp.WithString("sid",
 				mcp.Required(),
 				mcp.Description("Sensor ID (UUID) to dump")),
@@ -131,8 +141,8 @@ func RegisterMemoryDumpSensor() {
 			}
 
 			resp := lc.Dict{}
-			if err := org.ServiceRequest(&resp, "dumper", lc.Dict{"sid": sid}, true); err != nil {
-				return tools.ErrorResultf("failed to trigger memory dump: %v", err), nil
+			if err := org.ExtensionRequest(&resp, memoryDumpExtension, memoryDumpAction, memoryDumpData(sid), false); err != nil {
+				return tools.ErrorResultf("failed to trigger memory dump via %s (is the extension subscribed?): %v", memoryDumpExtension, err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{

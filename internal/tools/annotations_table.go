@@ -395,7 +395,7 @@ var toolAnnotations = map[string]Annotation{
 	"list_velociraptor_artifacts":   read().Open(),           // ext-velociraptor list may fetch https://triage.velocidex.com/sitemap.xml live (external artifact discovery); changes nothing
 	"mass_add_tag":                  write().Idem(),          // org.MassTag adds tag to all sensors matching selector; additive but fleet-wide, can drive tag-based D&R; re-add idempotent
 	"mass_remove_tag":               destroy().Idem(),        // org.MassUntag removes tag from all sensors matching selector; fleet-wide, idempotent
-	"memory_dump_sensor":            write().Open(),          // org.ServiceRequest 'dumper' triggers full memory dump on endpoint and uploads artifact; additive collection, new dump per call
+	"memory_dump_sensor":            write().Open(),          // ext-dumper 'request_dump' triggers full memory dump on endpoint and uploads artifact; additive collection, new dump per call
 	"rejoin_network":                write().Idem().Open(),   // sensor.RejoinNetwork DELETE {sid}/isolation restores connectivity (inverse of isolate); acts on real endpoint
 	"reliable_tasking":              destroy().Open(),        // ext-reliable-tasking 'task' queues arbitrary sensor command (sid/tag/selector '*') with retries; each call queues new tasks
 	"remove_tag":                    destroy().Idem(),        // sensor.RemoveTag DELETE {sid}/tags; removes tag (can change D&R/selector targeting); idempotent

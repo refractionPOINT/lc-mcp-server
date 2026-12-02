@@ -398,25 +398,15 @@ Forward events to specific outputs:
 
 ### External Integration
 
-#### service request
-Integrate with subscribed services:
-```yaml
-- action: service request
-  name: virustotal
-  request:
-    hash: "{{ .event.HASH }}"
-    scan_type: file
-```
-
 #### extension request
-Trigger extension actions:
+Trigger extension actions. This is the only way to call an integration from a D&R rule: the legacy `service request` action was retired and fails with an org error, so never generate it.
 ```yaml
 - action: extension request
-  extension name: memory-dumper
-  extension action: dump
+  extension name: ext-dumper
+  extension action: request_dump
   extension request:
     sid: "{{ .routing.sid }}"
-    pid: "{{ .event.PROCESS_ID }}"
+    target: memory
 ```
 
 ### Control Flow
