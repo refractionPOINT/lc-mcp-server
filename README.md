@@ -247,6 +247,12 @@ export LLM_YAML_RETRY_COUNT="10"  # Validation retry count
 # Server-level and read once at startup, never a per-request argument. A value that is
 # not an http(s) URL is ignored and production is used.
 export LC_API_URL="https://api.limacharlie.io"
+
+# JWT endpoint override. Where API-key JWTs are minted; same variable the LimaCharlie
+# CLI and python SDK honour. Used when a credential broker fronts jwt-generation (for
+# example inside an AI session). Server-level, never a per-request argument. Unlike
+# LC_API_URL, a value that is not an http(s) URL stops startup.
+export LC_JWT_URL="https://jwt.limacharlie.io"
 ```
 
 ### Cloud Security: the AppSec code lane

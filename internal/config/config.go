@@ -98,6 +98,11 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid MCP_MODE: %s (must be 'stdio' or 'http')", cfg.Server.Mode)
 	}
 
+	// A malformed LC_JWT_URL must stop the server, not fall back to production.
+	if err := auth.ValidateJWTURLEnv(); err != nil {
+		return nil, err
+	}
+
 	// Load authentication configuration first (needed for HTTP validation)
 	authContext, err := loadAuthContext(cfg.Server.Mode)
 	if err != nil {

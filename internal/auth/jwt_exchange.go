@@ -139,7 +139,7 @@ func ExchangeAPIKeyForJWT(uid, apiKey, oid string, logger *slog.Logger) (string,
 	formData.Set("expiry", fmt.Sprintf("%d", int64(DefaultJWTExpiry.Seconds())))
 
 	// Create HTTP request
-	req, err := http.NewRequest(http.MethodPost, JWTExchangeURL, strings.NewReader(formData.Encode()))
+	req, err := http.NewRequest(http.MethodPost, jwtExchangeEndpoint(), strings.NewReader(formData.Encode()))
 	if err != nil {
 		return "", fmt.Errorf("failed to create JWT exchange request: %w", err)
 	}

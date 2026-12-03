@@ -163,6 +163,9 @@ func (a *AuthContext) GetClientOptions() lc.ClientOptions {
 		// have to follow the raw HTTP calls some tool packages make directly. The two
 		// resolving differently would send reads and writes to different gateways.
 		URL: overrideURL(),
+		// Empty unless LC_JWT_URL is set (a credential broker in front of
+		// jwt-generation); the SDK mints its JWTs there instead of production.
+		JWTURL: JWTURL(),
 	}
 	return opts
 }
