@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,11 @@ func TestResolveJWTURL(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "http://127.0.0.1:41234", got)
 
+		for _, ok := range []string{"http://localhost:1", "http://127.0.0.2:1", "http://[::1]:1"} {
+			_, err = ResolveJWTURL(ok)
+			require.NoError(t, err, ok)
+		}
+
 		got, err = ResolveJWTURL(" https://jwt.example.com/path ")
 		require.NoError(t, err)
 		assert.Equal(t, "https://jwt.example.com/path", got)
@@ -43,6 +49,11 @@ func TestResolveJWTURL(t *testing.T) {
 			"//example.com",
 			"http://",
 			"http://[::1",
+			"http://jwt.example.com",
+			"http://10.0.0.5:8080",
+			"http://127.0.0.1:65536",
+			"http://127.0.0.1:0",
+			"https://jwt.example.com:abc",
 		} {
 			_, err := ResolveJWTURL(bad)
 			assert.Error(t, err, bad)
@@ -117,7 +128,7 @@ func TestSDKCacheMintsThroughLCJWTURL(t *testing.T) {
 		APIKey: "9a1b2c3d-1111-4222-8333-444455556666",
 	}
 	cache := NewSDKCache(time.Minute, nil)
-	defer cache.InvalidateAll()
+	t.Cleanup(func() { cache.InvalidateAll(); cache.Close() })
 
 	_, err := cache.GetOrCreate(context.Background(), a)
 	require.NoError(t, err)
@@ -135,4 +146,37 @@ func TestSDKCacheMintsThroughLCJWTURL(t *testing.T) {
 	require.Len(t, reqs, 1)
 	assert.Equal(t, "9a1b2c3d-1111-4222-8333-444455556666", reqs[0].Get("secret"))
 	assert.Equal(t, a.OID, reqs[0].Get("oid"))
+}
+
+// The SDK's file loader starts from empty options; the wrapper must keep the overrides.
+func TestKeepOverridesLoader(t *testing.T) {
+	inner := fileLoaderStub{out: lc.ClientOptions{OID: "o", APIKey: "k"}}
+	l := keepOverridesLoader{inner: inner}
+
+	out, err := l.Load(lc.ClientOptions{JWTURL: "http://127.0.0.1:1", URL: "https://gw.example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, "o", out.OID)
+	assert.Equal(t, "http://127.0.0.1:1", out.JWTURL)
+	assert.Equal(t, "https://gw.example.com", out.URL)
+
+	out, err = l.Load(lc.ClientOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, out.JWTURL)
+}
+
+type fileLoaderStub struct{ out lc.ClientOptions }
+
+func (f fileLoaderStub) Load(lc.ClientOptions) (lc.ClientOptions, error) { return f.out, nil }
+
+func TestExchangeFirebaseTokenForJWTHonoursLCJWTURL(t *testing.T) {
+	b := newBrokerStub(t)
+	t.Setenv("LC_JWT_URL", b.srv.URL)
+
+	jwt, err := ExchangeFirebaseTokenForJWT("firebase-id-token", "33333333-3333-3333-3333-333333333333", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "broker.minted.jwt", jwt)
+
+	reqs := b.requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "firebase-id-token", reqs[0].Get("fb_auth"))
 }

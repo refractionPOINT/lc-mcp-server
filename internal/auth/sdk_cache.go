@@ -192,7 +192,7 @@ func (c *SDKCache) GetOrCreate(ctx context.Context, auth *AuthContext) (*lc.Orga
 			opts,
 			sdkLogger, // Pass logger adapter to see SDK internals
 			&lc.EnvironmentClientOptionLoader{},
-			lc.NewFileClientOptionLoader(""),
+			keepOverridesLoader{inner: lc.NewFileClientOptionLoader("")},
 		)
 	} else {
 		// Use direct client creation for API key mode
@@ -468,7 +468,7 @@ func (c *SDKCache) GetClientFromContext(ctx context.Context) (*lc.Client, error)
 			opts,
 			sdkLogger,
 			&lc.EnvironmentClientOptionLoader{},
-			lc.NewFileClientOptionLoader(""),
+			keepOverridesLoader{inner: lc.NewFileClientOptionLoader("")},
 		)
 	} else {
 		client, clientErr = lc.NewClient(opts, sdkLogger)

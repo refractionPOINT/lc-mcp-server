@@ -24,7 +24,9 @@ func TestLoad(t *testing.T) {
 		"AUDIT_LOG_ENABLED":    os.Getenv("AUDIT_LOG_ENABLED"),
 		"SDK_CACHE_TTL":        os.Getenv("SDK_CACHE_TTL"),
 		"REDIS_ENCRYPTION_KEY": os.Getenv("REDIS_ENCRYPTION_KEY"),
+		"LC_JWT_URL":           os.Getenv("LC_JWT_URL"),
 	}
+	os.Unsetenv("LC_JWT_URL") // a developer shell value must not leak into the subtests
 
 	// Restore env vars after test
 	defer func() {
@@ -116,14 +118,13 @@ func TestLoad(t *testing.T) {
 		os.Setenv("MCP_MODE", "stdio")
 		os.Setenv("LC_OID", "33333333-3333-3333-3333-333333333333")
 		os.Setenv("LC_API_KEY", "test-key-1234567890")
-		os.Setenv("LC_JWT_URL", "not-a-url")
-		defer os.Unsetenv("LC_JWT_URL")
+		t.Setenv("LC_JWT_URL", "not-a-url")
 
 		_, err := Load()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "LC_JWT_URL")
 
-		os.Setenv("LC_JWT_URL", "http://127.0.0.1:41234")
+		t.Setenv("LC_JWT_URL", "http://127.0.0.1:41234")
 		_, err = Load()
 		require.NoError(t, err)
 	})

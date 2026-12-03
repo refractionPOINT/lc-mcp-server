@@ -2,9 +2,13 @@ package auth
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 )
 
 // jwtURLEnv names the environment variable that repoints where this process mints
@@ -38,10 +42,29 @@ func ResolveJWTURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid %s: %w", jwtURLEnv, err)
 	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", fmt.Errorf("invalid %s: must be an http(s) URL with a host", jwtURLEnv)
 	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("invalid %s: bad port %q", jwtURLEnv, port)
+		}
+	}
+	// The mint request carries the API key in its body, so plain http is only
+	// acceptable to a broker on this machine.
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return "", fmt.Errorf("invalid %s: http is only allowed for a loopback host (use https)", jwtURLEnv)
+	}
 	return v, nil
+}
+
+func isLoopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ValidateJWTURLEnv reports whether LC_JWT_URL, if set, is usable. Config loading calls
@@ -63,10 +86,32 @@ func JWTURL() string {
 	return v
 }
 
-// jwtExchangeEndpoint is where this server's own API-key exchanges go.
+// jwtExchangeEndpoint is where this server's own exchanges (API key and Firebase) go.
 func jwtExchangeEndpoint() string {
 	if v := JWTURL(); v != "" {
 		return v
 	}
 	return JWTExchangeURL
+}
+
+// keepOverridesLoader wraps a config-file option loader. The SDK's file loader starts
+// from an empty ClientOptions, so credentials taken from a file would silently drop the
+// operator's JWT and API URL overrides and mint against production, sending the key
+// (or a broker placeholder) to the wrong host.
+type keepOverridesLoader struct {
+	inner lc.ClientOptionLoader
+}
+
+func (l keepOverridesLoader) Load(in lc.ClientOptions) (lc.ClientOptions, error) {
+	out, err := l.inner.Load(in)
+	if err != nil {
+		return out, err
+	}
+	if in.JWTURL != "" {
+		out.JWTURL = in.JWTURL
+	}
+	if in.URL != "" {
+		out.URL = in.URL
+	}
+	return out, nil
 }
