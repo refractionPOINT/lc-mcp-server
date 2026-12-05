@@ -31,6 +31,7 @@ import (
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/investigation"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/mailsec"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/payloads"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/pricing"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/replay"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/response"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/rules"

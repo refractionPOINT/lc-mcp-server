@@ -187,6 +187,8 @@ var toolAnnotations = map[string]Annotation{
 	"disable_secret":               destroy().Idem(),        // hive.SetRecordMetadata sets Enabled=false; disrupts consumers of the secret; idempotent
 	"enable_secret":                write().Idem(),          // hive.SetRecordMetadata sets Enabled=true; re-enable toggle, idempotent
 	"extension_request":            destroy().Open(),        // org.ExtensionRequest arbitrary extension/action/data escape hatch; worst case mutating, may reach 3rd parties
+	"estimate_cost":                read(),                  // POST pricing/estimate computes an estimate; nothing is stored or changed
+	"get_pricing":                  read(),                  // GET pricing, orgs/{oid}/pricing read-only
 	"get_billing_status":           read(),                  // org.GetBillingOrgStatus read-only GET against LC billing
 	"get_extension_schema":         read(),                  // org.GetExtensionSchema GET extension/schema; read-only
 	"get_group_logs":               read(),                  // org.GetGroupLogs GET groups/{id}/logs; read-only
