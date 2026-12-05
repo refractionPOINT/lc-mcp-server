@@ -237,14 +237,15 @@ func forward(ctx context.Context, method, oid, suffix string, query url.Values, 
 	orgScoped := oid != ""
 	if orgScoped {
 		// An organization the caller names through an argument must consent to AI
-		// agents like any other org-scoped call, so run the same ai_agent.operate
-		// check and switch the credential to that org before reading its prices.
-		if err := tools.RequireAIAgentAccessToOrg(ctx, oid); err != nil {
-			return tools.ErrorResult(err.Error())
-		}
+		// agents like any other org-scoped call: switch the credential to that org
+		// once, then run the same ai_agent.operate check on the switched context
+		// (a no-op when enforcement is off).
 		orgCtx, err := auth.WithOID(ctx, oid, nil)
 		if err != nil {
 			return tools.ErrorResultf("cannot read pricing of organization %s with this credential: %v", oid, err)
+		}
+		if err := tools.CheckAIAgentPermission(orgCtx, oid); err != nil {
+			return tools.ErrorResult(err.Error())
 		}
 		ctx = orgCtx
 		path = "/v1/orgs/" + url.PathEscape(oid) + "/" + suffix
@@ -253,7 +254,7 @@ func forward(ctx context.Context, method, oid, suffix string, query url.Values, 
 	// none is a normal case here (the public price list), but a credential that
 	// exists and cannot be turned into a token is an error: answering with public
 	// prices to someone who asked as themselves would be a wrong answer.
-	org, err := credential(ctx)
+	org, err := credentialFor(ctx)
 	if err != nil {
 		return tools.ErrorResultf("cannot use the credential for this call: %v", err)
 	}

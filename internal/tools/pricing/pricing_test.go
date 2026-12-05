@@ -18,10 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// apiRoot follows LC_API_URL exactly as the tools do, so the suite also passes
+// when run against a staging setup.
+var apiRoot = auth.APIRoot()
+
 const (
 	fixtureOID      = "11111111-1111-4111-8111-111111111111"
 	otherOID        = "22222222-2222-4222-8222-222222222222"
-	apiRoot         = "https://api.limacharlie.io"
 	samplePricing   = `{"context":{"kind":"public","region":"usa","oid":null,"program":null,"custom_pricing":false},"currency":"USD","products":[{"key":"edr","price":"3.00","list_price":"3.00","unit":"endpoint/month"}],"programs":[],"discounts":[],"billing_model":[]}`
 	sampleEstimate  = `{"context":{"kind":"public"},"currency":"USD","lines":[{"product_key":"edr","quantity":"500","unit_price":"3.00","amount":"1500.00"}],"subtotal":"1500.00","discounts":[],"total":"1500.00","monthly_minimum":null}`
 	syntheticSecret = ".synthetic"
@@ -348,4 +351,69 @@ func TestResponseIsReturnedUnchangedApartFromWhitespace(t *testing.T) {
 
 	var decoded map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(text(t, result)), &decoded))
+}
+
+// An API-key credential whose token exchange fails has no token and no way to get
+// one. That must be an error, not a request sent without Authorization (which the
+// API would answer as the public price list).
+func TestAPIKeyThatCannotMintATokenIsAnError(t *testing.T) {
+	seen := mockAPI(t, 200, samplePricing)
+	prev := http.DefaultTransport
+	http.DefaultTransport = mockTransport(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("no network in tests")
+	})
+	t.Cleanup(func() { http.DefaultTransport = prev })
+
+	ctx := auth.WithAuthContext(withCache(t), &auth.AuthContext{Mode: auth.AuthModeNormal, OID: fixtureOID, APIKey: "11111111-1111-4111-8111-111111111112"})
+	result := call(t, ctx, "get_pricing", nil)
+	require.True(t, result.IsError, text(t, result))
+	assert.Contains(t, text(t, result), "cannot use the credential")
+	assert.Empty(t, *seen, "no pricing request may go out without a token")
+}
+
+func TestExpiredTokenIsRefreshedOnce(t *testing.T) {
+	setHandle := func(t *testing.T, renewed string) *int {
+		t.Helper()
+		refreshes := 0
+		prev := credentialFor
+		t.Cleanup(func() { credentialFor = prev })
+		current := "old"
+		credentialFor = func(context.Context) (*orgHandle, error) {
+			return &orgHandle{
+				current: func() string { return current },
+				renew:   func() string { refreshes++; current = renewed; return renewed },
+			}, nil
+		}
+		return &refreshes
+	}
+
+	t.Run("the retry carries the new token", func(t *testing.T) {
+		refreshes := setHandle(t, "new")
+		var seen []recorded
+		original := httpClient
+		t.Cleanup(func() { httpClient = original })
+		httpClient = &http.Client{Transport: mockTransport(func(r *http.Request) (*http.Response, error) {
+			seen = append(seen, recorded{authorization: r.Header.Get("Authorization")})
+			if len(seen) == 1 {
+				return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"expired"}`)), Header: http.Header{}}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(samplePricing)), Header: http.Header{}}, nil
+		})}
+		result := call(t, context.Background(), "get_pricing", nil)
+		require.False(t, result.IsError, text(t, result))
+		require.Len(t, seen, 2)
+		assert.Equal(t, "bearer old", seen[0].authorization)
+		assert.Equal(t, "bearer new", seen[1].authorization)
+		assert.Equal(t, 1, *refreshes)
+	})
+
+	t.Run("a second 401 is an error after exactly two requests", func(t *testing.T) {
+		refreshes := setHandle(t, "new")
+		seen := mockAPI(t, 401, `{"error":"expired"}`)
+		result := call(t, context.Background(), "get_pricing", nil)
+		require.True(t, result.IsError)
+		assert.Contains(t, text(t, result), "HTTP 401")
+		assert.Len(t, *seen, 2)
+		assert.Equal(t, 1, *refreshes)
+	})
 }

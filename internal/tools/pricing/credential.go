@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"context"
+	"errors"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
@@ -28,6 +29,10 @@ func (h *orgHandle) refresh() string {
 	return h.renew()
 }
 
+// credentialFor is credential, replaceable so a test can supply a handle whose
+// token refreshes.
+var credentialFor = credential
+
 // credential returns the caller's token handle. No authentication context at all
 // means an anonymous caller (the public price list). A context that exists but
 // cannot produce a token is an error: the caller asked as someone, and answering as
@@ -40,8 +45,11 @@ func credential(ctx context.Context) (*orgHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if org.GetCurrentJWT() == "" {
-		org.RefreshJWT(0)
+	// RefreshJWT swallows the SDK's error and returns "": no token here means the
+	// credential is unusable (revoked key, unreachable JWT service), and sending
+	// the request without one would answer as an anonymous caller.
+	if org.GetCurrentJWT() == "" && org.RefreshJWT(0) == "" {
+		return nil, errors.New("the credential could not produce a token")
 	}
 	return &orgHandle{current: org.GetCurrentJWT, renew: func() string { return org.RefreshJWT(0) }}, nil
 }
