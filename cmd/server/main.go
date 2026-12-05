@@ -26,6 +26,7 @@ import (
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/investigation"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/mailsec"  // Email Security tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/payloads" // Payload management tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/pricing"  // Pricing tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/replay"   // D&R rule testing and replay tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/response"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/rules"         // Detection engineering tools

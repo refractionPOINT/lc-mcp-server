@@ -373,6 +373,8 @@ var ProfileDefinitions = map[string][]string{
 		"set_org_quota",
 		"get_billing_status",
 		"list_billing_plans",
+		"get_pricing",
+		"estimate_cost",
 		"get_org_value",
 		"set_org_value",
 		"rename_org",

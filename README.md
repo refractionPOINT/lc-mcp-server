@@ -156,7 +156,7 @@ The server organizes tools into profiles for different use cases:
 | **threat_response** | Incident response actions | Isolation, sensor tasking/tagging, memory dump, mass-tag |
 | **fleet_management** | Sensor deployment and lifecycle | Installation keys, cloud sensors, tag lookup, sensor export, upgrades |
 | **detection_engineering** | Detection rule management | D&R/FP/YARA rules, exfil, MITRE ATT&CK |
-| **platform_admin** | Complete platform control | Outputs, integrations, lookups, secrets, billing, vulnerability, hive/adapter management |
+| **platform_admin** | Complete platform control | Outputs, integrations, lookups, secrets, billing, pricing and cost estimates, vulnerability, hive/adapter management |
 | **ai_powered** | AI-assisted content generation | Auto-generate rules/queries; AI sessions, usage, memory |
 | **investigation_management** | Case management | Cases, notes, entities, detections, telemetry, artifacts |
 | **api_access** | Generic API escape-hatch | Raw LimaCharlie API calls |
