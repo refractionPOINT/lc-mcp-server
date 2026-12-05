@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -358,17 +360,22 @@ func TestResponseIsReturnedUnchangedApartFromWhitespace(t *testing.T) {
 // API would answer as the public price list).
 func TestAPIKeyThatCannotMintATokenIsAnError(t *testing.T) {
 	seen := mockAPI(t, 200, samplePricing)
-	prev := http.DefaultTransport
-	http.DefaultTransport = mockTransport(func(*http.Request) (*http.Response, error) {
-		return nil, fmt.Errorf("no network in tests")
-	})
-	t.Cleanup(func() { http.DefaultTransport = prev })
+	// The token exchange goes to a local server that refuses it (LC_JWT_URL is
+	// honoured by the SDK), so the test never reaches the real JWT service.
+	var exchanges atomic.Int32
+	jwtServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exchanges.Add(1)
+		http.Error(w, "revoked", http.StatusUnauthorized)
+	}))
+	t.Cleanup(jwtServer.Close)
+	t.Setenv("LC_JWT_URL", jwtServer.URL)
 
 	ctx := auth.WithAuthContext(withCache(t), &auth.AuthContext{Mode: auth.AuthModeNormal, OID: fixtureOID, APIKey: "11111111-1111-4111-8111-111111111112"})
 	result := call(t, ctx, "get_pricing", nil)
 	require.True(t, result.IsError, text(t, result))
 	assert.Contains(t, text(t, result), "cannot use the credential")
 	assert.Empty(t, *seen, "no pricing request may go out without a token")
+	assert.Positive(t, exchanges.Load(), "the exchange must have gone to the local server")
 }
 
 func TestExpiredTokenIsRefreshedOnce(t *testing.T) {
