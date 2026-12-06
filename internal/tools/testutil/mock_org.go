@@ -39,8 +39,6 @@ type MockOrganization struct {
 	FPRuleAddFunc    func(name lc.FPRuleName, detection interface{}, opts ...lc.FPRuleOptions) error
 	FPRuleDeleteFunc func(name lc.FPRuleName) error
 
-	// YARA Rules
-
 	// Historical Data & Queries
 	GetHistoricEventsFunc            func(sensorID string, req lc.HistoricEventsRequest) (chan lc.IteratedEvent, func(), error)
 	QueryFunc                        func(req lc.QueryRequest) (*lc.QueryResponse, error)
@@ -246,7 +244,6 @@ func (m *MockOrganization) FPRuleDelete(name lc.FPRuleName) error {
 	return nil
 }
 
-// YARA Rules
 // Historical Data & Queries
 func (m *MockOrganization) GetHistoricEvents(sensorID string, req lc.HistoricEventsRequest) (chan lc.IteratedEvent, func(), error) {
 	if m.GetHistoricEventsFunc != nil {

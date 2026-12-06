@@ -44,8 +44,13 @@ type accountStep struct {
 	// refused: the API refused because the credentials are not a person's
 	// (an organization API key), so no account could be created.
 	refused bool
-	// err is any other failure of the step.
-	err error
+	// exists: the account was already there.
+	exists bool
+	// failed: any other failure of the step; detail is a sanitized
+	// description (the HTTP status only: the API's error body can echo the
+	// address and must not reach logs or the model).
+	failed bool
+	detail string
 	// ambiguous: err may have happened after the account was created (a
 	// transport error or a 5xx, which the SDK does not replay), as opposed to
 	// a refusal (4xx), where nothing was created.
@@ -59,17 +64,25 @@ type accountStep struct {
 // account or falls back to emailing a legacy sign-up notice.
 func createAccount(invite func(email string) (*lc.InviteUserResponse, error), email string) accountStep {
 	resp, err := invite(email)
-	if err != nil {
-		var restErr lc.RESTError
-		if errors.As(err, &restErr) && restErr.StatusCode() == http.StatusUnauthorized {
-			slog.Info("account creation refused for non-user credentials, continuing with the add", "email_domain", emailDomain(email))
-			return accountStep{refused: true}
-		}
-		slog.Warn("POST /invite/user failed, continuing with the add", "error", err)
-		definitiveRefusal := errors.As(err, &restErr) && restErr.StatusCode() >= 400 && restErr.StatusCode() < 500
-		return accountStep{err: err, ambiguous: !definitiveRefusal}
+	if err == nil {
+		return accountStep{created: resp.AccountCreated(), ssoRequired: resp.SSORequired, exists: resp.Exists}
 	}
-	return accountStep{created: resp.AccountCreated(), ssoRequired: resp.SSORequired}
+	var restErr lc.RESTError
+	if !errors.As(err, &restErr) {
+		slog.Warn("POST /invite/user failed, continuing with the add", "error_kind", "transport")
+		return accountStep{failed: true, ambiguous: true, detail: "no answer from the API"}
+	}
+	status := restErr.StatusCode()
+	if status == http.StatusUnauthorized && strings.Contains(err.Error(), "only users can invite") {
+		slog.Info("account creation refused for non-user credentials, continuing with the add")
+		return accountStep{refused: true}
+	}
+	slog.Warn("POST /invite/user failed, continuing with the add", "status", status)
+	// 401 and 403 are refusals that create nothing. Any other answer, a 400
+	// included (the API answers 400 if it fails after creating the account),
+	// may have come after the account was created.
+	definitive := status == http.StatusUnauthorized || status == http.StatusForbidden
+	return accountStep{failed: true, ambiguous: !definitive, detail: fmt.Sprintf("HTTP %d", status)}
 }
 
 func emailDomain(email string) string {
@@ -95,15 +108,17 @@ func (s accountStep) note(outcome string) string {
 			parts = append(parts, "The email domain enforces single sign-on, so no account was created and nobody was added. The person signs in once with their company SSO, then add them again.")
 		case s.refused:
 			parts = append(parts, "Creating accounts needs a user identity and this call used other credentials, so no account was created and nobody was added. The person was emailed a sign-up invitation instead; add them again after they sign up.")
+		case s.exists:
+			parts = append(parts, "The account exists but could not be resolved for the add yet, so nobody was added and a legacy sign-up email was sent. Wait a moment and add the person again.")
 		default:
-			parts = append(parts, "No account exists for this email, so nobody was added; the person was emailed a sign-up invitation. Add them again after they sign up.")
+			parts = append(parts, "Nobody was added: the API answered with a legacy sign-up email because it found no account for this email. Add them again once they have an account.")
 		}
 	}
-	if s.err != nil {
+	if s.failed {
 		if s.ambiguous {
-			parts = append(parts, fmt.Sprintf("Creating the account may not have completed (%v), so the person may already have received a set-password link; the add was still attempted.", s.err))
+			parts = append(parts, fmt.Sprintf("Creating the account may not have completed (%s), so the person may already have received a set-password link; the add was still attempted.", s.detail))
 		} else {
-			parts = append(parts, fmt.Sprintf("Creating the account failed (%v); the add was still attempted.", s.err))
+			parts = append(parts, fmt.Sprintf("Creating the account was refused (%s); the add was still attempted.", s.detail))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -116,8 +131,8 @@ func (s accountStep) addFailure(what string, err error) string {
 	switch {
 	case s.created:
 		msg += " Note: before the add failed, an account was created for this email and a set-password link was emailed; the person now has an account, so retrying will report account_created=false."
-	case s.err != nil && s.ambiguous:
-		msg += fmt.Sprintf(" Note: creating the account may have completed before the add failed (%v), so the person may have an account and a set-password link.", s.err)
+	case s.failed && s.ambiguous:
+		msg += fmt.Sprintf(" Note: creating the account may have completed before the add failed (%s), so the person may have an account and a set-password link.", s.detail)
 	}
 	return msg
 }

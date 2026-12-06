@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -216,7 +217,7 @@ func RegisterAddGroupMember() {
 			mcp.WithDescription("Add a user as a member of the group. User must be a group owner. "+
 				"If the email has no LimaCharlie account, the account is created and the person is emailed a link to set a password (needs a user identity, not an organization API key), so they can be added right away. "+
 				"Returns outcome: 'added', or 'invite_sent' (nobody added: the email's domain enforces SSO, so the person signs in once with company SSO and is then added again; or no account could be created and a sign-up email was sent instead). "+
-				"Adding someone already in the group is a no-op reported as 'added'. Also returns account_created, sso_required and a note."),
+				"The API does not tell a new grant from a repeat, so a repeat is also reported as 'added'. Also returns account_created, sso_required and a note."),
 			mcp.WithString("gid",
 				mcp.Required(),
 				mcp.Description("Group ID")),
@@ -252,8 +253,11 @@ func RegisterAddGroupMember() {
 				return tools.ErrorResult(step.addFailure("failed to add group member", err)), nil
 			}
 
-			if response.InviteSent() {
+			switch {
+			case response.InviteSent():
 				return tools.SuccessResult(step.result(email, gid, outcomeInviteSent, "")), nil
+			case !response.Success:
+				return tools.ErrorResult(step.addFailure("failed to add group member", errors.New("unrecognized answer from the API (no success marker)"))), nil
 			}
 			return tools.SuccessResult(step.result(email, gid, outcomeAdded, "member")), nil
 		},
@@ -319,7 +323,7 @@ func RegisterAddGroupOwner() {
 			mcp.WithDescription("Add a user as an owner of the group. User must be a group owner. "+
 				"If the email has no LimaCharlie account, the account is created and the person is emailed a link to set a password (needs a user identity, not an organization API key), so they can be added right away. "+
 				"Returns outcome: 'added', or 'invite_sent' (nobody added: the email's domain enforces SSO, so the person signs in once with company SSO and is then added again; or no account could be created and a sign-up email was sent instead). "+
-				"Adding someone already an owner is a no-op reported as 'added'. Also returns account_created, sso_required and a note."),
+				"The API does not tell a new grant from a repeat, so a repeat is also reported as 'added'. Also returns account_created, sso_required and a note."),
 			mcp.WithString("gid",
 				mcp.Required(),
 				mcp.Description("Group ID")),
@@ -355,8 +359,11 @@ func RegisterAddGroupOwner() {
 				return tools.ErrorResult(step.addFailure("failed to add group owner", err)), nil
 			}
 
-			if response.InviteSent() {
+			switch {
+			case response.InviteSent():
 				return tools.SuccessResult(step.result(email, gid, outcomeInviteSent, "")), nil
+			case !response.Success:
+				return tools.ErrorResult(step.addFailure("failed to add group owner", errors.New("unrecognized answer from the API (no success marker)"))), nil
 			}
 			return tools.SuccessResult(step.result(email, gid, outcomeAdded, "owner")), nil
 		},

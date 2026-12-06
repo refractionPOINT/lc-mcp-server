@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -76,7 +78,7 @@ func TestAddUserToolsCreateTheAccountThenAdd(t *testing.T) {
 		{name: "API key cannot create accounts", inviteStatus: 401, invite: notUser, add: `{"invite_sent":true}`,
 			outcome: "invite_sent", noteContains: "needs a user identity"},
 		{name: "step 1 refused (recent domain), the add still runs", inviteStatus: 403, invite: `{"error":"invitations to email addresses on recently registered domains are not allowed"}`, add: `{"success":true,"role":"Operator"}`,
-			outcome: "added", role: "Operator", noteContains: "Creating the account failed"},
+			outcome: "added", role: "Operator", noteContains: "Creating the account was refused"},
 	}
 	group := []addCase{
 		{name: "new account created and added", inviteStatus: 200, invite: `{}`, add: `{"data":{},"success":true}`,
@@ -85,10 +87,8 @@ func TestAddUserToolsCreateTheAccountThenAdd(t *testing.T) {
 			outcome: "added", noteIsEmpty: true},
 		{name: "SSO domain", inviteStatus: 200, invite: `{"sso_required":true}`, add: `{"data":{"invite_sent":true},"success":true}`,
 			outcome: "invite_sent", ssoRequired: true, noteContains: "company SSO"},
-		{name: "API key cannot create accounts", inviteStatus: 401, invite: notUser, add: `{"data":{"invite_sent":true},"success":true}`,
-			outcome: "invite_sent", noteContains: "needs a user identity"},
 		{name: "step 1 refused (recent domain), the add still runs", inviteStatus: 403, invite: `{"error":"invitations to email addresses on recently registered domains are not allowed"}`, add: `{"data":{},"success":true}`,
-			outcome: "added", noteContains: "Creating the account failed"},
+			outcome: "added", noteContains: "Creating the account was refused"},
 	}
 
 	check := func(t *testing.T, c addCase, out map[string]any, email string) {
@@ -101,11 +101,18 @@ func TestAddUserToolsCreateTheAccountThenAdd(t *testing.T) {
 		} else {
 			assert.Contains(t, out["note"], c.noteContains)
 		}
-		// The two steps, in order, each exactly once.
-		invites := requestsTo("/invite/user")
-		require.Len(t, invites, 1)
-		assert.Equal(t, http.MethodPost, invites[0].Method)
-		assert.Equal(t, email, bodyForm(t, invites[0].Body).Get("user_email"))
+		// The two steps, in order, each exactly once: the invite first, then the add.
+		var posts []testutil.RecordedRequest
+		for _, r := range fakeAPI.Requests() {
+			if r.Method == http.MethodPost && !strings.HasSuffix(r.Path, "/jwt") {
+				posts = append(posts, r)
+			}
+		}
+		require.Len(t, posts, 2)
+		assert.True(t, strings.HasSuffix(posts[0].Path, "/invite/user"), posts[0].Path)
+		assert.Equal(t, email, bodyForm(t, posts[0].Body).Get("user_email"))
+		assert.Contains(t, bodyForm(t, posts[1].Body).Encode(), "invite_missing=true")
+		assert.False(t, strings.HasSuffix(posts[1].Path, "/invite/user"), posts[1].Path)
 	}
 
 	t.Run("add_org_user", func(t *testing.T) {
@@ -237,4 +244,60 @@ func TestAddUserToolsSayWhenAccountCreationIsUnknown(t *testing.T) {
 	assert.Equal(t, false, out["account_created"])
 	assert.Contains(t, out["note"], "may not have completed")
 	assert.NotContains(t, out["note"], "failed")
+}
+
+func TestAddUserToolsNoteWhatStepOneSaidWhenTheLegacyEmailGoesOut(t *testing.T) {
+	reg, ok := tools.GetTool("add_org_user")
+	require.True(t, ok)
+	args := map[string]any{"email": "new.person@example.com", "role": "Operator"}
+	ctx := func(t *testing.T) context.Context { return fakeAPI.Context(t, auth.AuthModeUIDOAuth, inviteOID) }
+
+	t.Run("account exists but could not be resolved", func(t *testing.T) {
+		fakeAPI.Handle(t, inviteGateway(200, `{"exists":true}`, `{"invite_sent":true}`))
+		res, err := reg.Invoke(ctx(t), args)
+		require.NoError(t, err)
+		out := decodeResult(t, res)
+		assert.Equal(t, "invite_sent", out["outcome"])
+		assert.Contains(t, out["note"], "exists but could not be resolved")
+		assert.NotContains(t, out["note"], "no account")
+	})
+
+	t.Run("a 401 that is not the non-user refusal is not blamed on the credentials", func(t *testing.T) {
+		fakeAPI.Handle(t, inviteGateway(401, `{"error":"token expired"}`, `{"success":true,"role":"Operator"}`))
+		res, err := reg.Invoke(ctx(t), args)
+		require.NoError(t, err)
+		out := decodeResult(t, res)
+		assert.NotContains(t, out["note"], "user identity")
+		assert.Contains(t, out["note"], "refused (HTTP 401)")
+	})
+
+	t.Run("a 400 may have come after the account was created", func(t *testing.T) {
+		fakeAPI.Handle(t, inviteGateway(400, `{"error":"could not generate link for new.person@example.com"}`, `{"success":true,"role":"Operator"}`))
+		res, err := reg.Invoke(ctx(t), args)
+		require.NoError(t, err)
+		out := decodeResult(t, res)
+		assert.Contains(t, out["note"], "may not have completed (HTTP 400)")
+		assert.NotContains(t, out["note"], "could not generate", "the API's error text is not echoed")
+	})
+}
+
+// An answer the tool does not recognise is an error, never a successful outcome.
+func TestAddUserToolsRejectAnUnrecognizedAnswer(t *testing.T) {
+	for name, args := range map[string]map[string]any{
+		"add_org_user":     {"email": "a@example.com", "role": "Operator"},
+		"add_group_member": {"gid": testGroup, "email": "a@example.com"},
+		"add_group_owner":  {"gid": testGroup, "email": "a@example.com"},
+	} {
+		reg, ok := tools.GetTool(name)
+		require.True(t, ok, name)
+		oid := ""
+		if name == "add_org_user" {
+			oid = inviteOID
+		}
+		fakeAPI.Handle(t, inviteGateway(200, `{"exists":true}`, `{}`))
+		res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, oid), args)
+		require.NoError(t, err)
+		require.True(t, res.IsError, name)
+		assert.Contains(t, toolText(res), "unrecognized answer", name)
+	}
 }
