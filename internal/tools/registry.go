@@ -207,12 +207,6 @@ var ProfileDefinitions = map[string][]string{
 		"delete_dr_managed_rule",
 		// D&R validation
 		"validate_dr_rule_components",
-		// YARA Rules
-		"list_yara_rules",
-		"get_yara_rule",
-		"set_yara_rule",
-		"delete_yara_rule",
-		"validate_yara_rule",
 		// False Positive Rules
 		"get_fp_rules",
 		"get_fp_rule",
@@ -226,13 +220,6 @@ var ProfileDefinitions = map[string][]string{
 		"get_event_types_with_schemas",
 		"get_event_types_with_schemas_for_platform",
 		// --- MCP-parity additions ---
-		"list_exfil_rules",
-		"set_exfil_event_rule",
-		"set_exfil_watch_rule",
-		"delete_exfil_rule",
-		"list_yara_sources",
-		"set_yara_ruleset",
-		"delete_yara_ruleset",
 		"enable_dr_rule",
 		"disable_dr_rule",
 		"enable_fp_rule",

@@ -12,15 +12,6 @@ import (
 // tools are registered with the correct profile and OID requirement.
 func TestNewRulesToolsRegistration(t *testing.T) {
 	newTools := []string{
-		// exfil
-		"list_exfil_rules",
-		"set_exfil_event_rule",
-		"set_exfil_watch_rule",
-		"delete_exfil_rule",
-		// yara sources / rule-sets
-		"list_yara_sources",
-		"set_yara_ruleset",
-		"delete_yara_ruleset",
 		// dr/fp enable-disable
 		"enable_dr_rule",
 		"disable_dr_rule",

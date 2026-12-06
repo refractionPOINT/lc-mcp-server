@@ -39,12 +39,6 @@ type MockOrganization struct {
 	FPRuleAddFunc    func(name lc.FPRuleName, detection interface{}, opts ...lc.FPRuleOptions) error
 	FPRuleDeleteFunc func(name lc.FPRuleName) error
 
-	// YARA Rules
-	YaraListRulesFunc    func() (lc.YaraRules, error)
-	YaraGetSourceFunc    func(sourceName string) (string, error)
-	YaraSourceAddFunc    func(sourceName string, source lc.YaraSource) error
-	YaraSourceDeleteFunc func(sourceName string) error
-
 	// Historical Data & Queries
 	GetHistoricEventsFunc            func(sensorID string, req lc.HistoricEventsRequest) (chan lc.IteratedEvent, func(), error)
 	QueryFunc                        func(req lc.QueryRequest) (*lc.QueryResponse, error)
@@ -246,35 +240,6 @@ func (m *MockOrganization) FPRuleAdd(name lc.FPRuleName, detection interface{}, 
 func (m *MockOrganization) FPRuleDelete(name lc.FPRuleName) error {
 	if m.FPRuleDeleteFunc != nil {
 		return m.FPRuleDeleteFunc(name)
-	}
-	return nil
-}
-
-// YARA Rules
-func (m *MockOrganization) YaraListRules() (lc.YaraRules, error) {
-	if m.YaraListRulesFunc != nil {
-		return m.YaraListRulesFunc()
-	}
-	return lc.YaraRules{}, nil
-}
-
-func (m *MockOrganization) YaraGetSource(sourceName string) (string, error) {
-	if m.YaraGetSourceFunc != nil {
-		return m.YaraGetSourceFunc(sourceName)
-	}
-	return "", nil
-}
-
-func (m *MockOrganization) YaraSourceAdd(sourceName string, source lc.YaraSource) error {
-	if m.YaraSourceAddFunc != nil {
-		return m.YaraSourceAddFunc(sourceName, source)
-	}
-	return nil
-}
-
-func (m *MockOrganization) YaraSourceDelete(sourceName string) error {
-	if m.YaraSourceDeleteFunc != nil {
-		return m.YaraSourceDeleteFunc(sourceName)
 	}
 	return nil
 }
