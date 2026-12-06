@@ -85,13 +85,6 @@ func createAccount(invite func(email string) (*lc.InviteUserResponse, error), em
 	return accountStep{failed: true, ambiguous: !definitive, detail: fmt.Sprintf("HTTP %d", status)}
 }
 
-func emailDomain(email string) string {
-	if i := strings.LastIndex(email, "@"); i >= 0 {
-		return email[i+1:]
-	}
-	return ""
-}
-
 // note explains an outcome the caller might not expect, or says nothing.
 func (s accountStep) note(outcome string) string {
 	var parts []string
@@ -124,10 +117,35 @@ func (s accountStep) note(outcome string) string {
 	return strings.Join(parts, " ")
 }
 
+// addMayHaveBeenApplied reports whether a failed add (step 2) may have been
+// applied before the failure. The SDK stops after an unconfirmed attempt, so a
+// transport error, a 5xx or an answer that could not be read reaches the tool
+// as is. A 4xx refusal changed nothing, except 400: the gateway also answers
+// 400 for a failure after a write or an email (as step 1 does, see
+// createAccount), so it stays unconfirmed.
+func addMayHaveBeenApplied(err error) bool {
+	var restErr lc.RESTError
+	if !errors.As(err, &restErr) {
+		return true
+	}
+	status := restErr.StatusCode()
+	if status >= 400 && status < 500 && status != http.StatusBadRequest {
+		return false
+	}
+	return true
+}
+
 // addFailure is the error text when the add (step 2) fails after step 1 ran:
-// step 1 is not undone, so say what it did.
-func (s accountStep) addFailure(what string, err error) string {
+// step 1 is not undone, so say what it did. check names the tool that lists
+// who has access, for an add whose outcome is unknown.
+func (s accountStep) addFailure(what string, err error, check string) string {
 	msg := fmt.Sprintf("%s: %v", what, err)
+	if addMayHaveBeenApplied(err) {
+		msg += fmt.Sprintf(" Note: the add was not confirmed (the SDK stops after the unconfirmed attempt), so the person may or may not have been added, and a legacy sign-up email may have been sent. Check with %s before adding again; a person missing from that list was not added, but adding again can send another sign-up email.", check)
+		if s.ssoRequired {
+			msg += " This email's domain enforces single sign-on: wait until the person has signed in once before adding again."
+		}
+	}
 	switch {
 	case s.created:
 		msg += " Note: before the add failed, an account was created for this email and a set-password link was emailed; the person now has an account, so retrying will report account_created=false."

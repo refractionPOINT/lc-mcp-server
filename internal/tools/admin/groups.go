@@ -250,14 +250,14 @@ func RegisterAddGroupMember() {
 
 			response, err := client.GetGroup(gid).AddMemberWithResult(email, true)
 			if err != nil {
-				return tools.ErrorResult(step.addFailure("failed to add group member", err)), nil
+				return tools.ErrorResult(step.addFailure("failed to add group member", err, "get_group_info")), nil
 			}
 
 			switch {
 			case response.InviteSent():
 				return tools.SuccessResult(step.result(email, gid, outcomeInviteSent, "")), nil
 			case !response.Success:
-				return tools.ErrorResult(step.addFailure("failed to add group member", errors.New("unrecognized answer from the API (no success marker)"))), nil
+				return tools.ErrorResult(step.addFailure("failed to add group member", errors.New("unrecognized answer from the API (no success marker)"), "get_group_info")), nil
 			}
 			return tools.SuccessResult(step.result(email, gid, outcomeAdded, "member")), nil
 		},
@@ -356,14 +356,14 @@ func RegisterAddGroupOwner() {
 
 			response, err := client.GetGroup(gid).AddOwnerWithResult(email, true)
 			if err != nil {
-				return tools.ErrorResult(step.addFailure("failed to add group owner", err)), nil
+				return tools.ErrorResult(step.addFailure("failed to add group owner", err, "get_group_info")), nil
 			}
 
 			switch {
 			case response.InviteSent():
 				return tools.SuccessResult(step.result(email, gid, outcomeInviteSent, "")), nil
 			case !response.Success:
-				return tools.ErrorResult(step.addFailure("failed to add group owner", errors.New("unrecognized answer from the API (no success marker)"))), nil
+				return tools.ErrorResult(step.addFailure("failed to add group owner", errors.New("unrecognized answer from the API (no success marker)"), "get_group_info")), nil
 			}
 			return tools.SuccessResult(step.result(email, gid, outcomeAdded, "owner")), nil
 		},
