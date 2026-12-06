@@ -209,19 +209,20 @@ func RegisterDeleteGroup() {
 func RegisterAddGroupMember() {
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        "add_group_member",
-		Description: "Add member to group",
+		Description: "Add member to group, creating their account if needed",
 		Profile:     "platform_admin",
 		RequiresOID: false, // User-level operation
 		Schema: mcp.NewTool("add_group_member",
-			mcp.WithDescription("Add a user as a member of the group. User must be a group owner."),
+			mcp.WithDescription("Add a user as a member of the group. User must be a group owner. "+
+				"If the email has no LimaCharlie account, the account is created and the person is emailed a link to set a password (needs a user identity, not an organization API key), so they can be added right away. "+
+				"Returns outcome: 'added', or 'invite_sent' (nobody added: the email's domain enforces SSO, so the person signs in once with company SSO and is then added again; or no account could be created and a sign-up email was sent instead). "+
+				"Adding someone already in the group is a no-op reported as 'added'. Also returns account_created, sso_required and a note."),
 			mcp.WithString("gid",
 				mcp.Required(),
 				mcp.Description("Group ID")),
 			mcp.WithString("email",
 				mcp.Required(),
 				mcp.Description("Email address of the user to add as member")),
-			mcp.WithBoolean("invite_missing",
-				mcp.Description("If true, send an invite to users who don't have a LimaCharlie account (default: false)")),
 			mcp.WithDestructiveHintAnnotation(false),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -235,27 +236,26 @@ func RegisterAddGroupMember() {
 				return tools.ErrorResult("email parameter is required"), nil
 			}
 
-			inviteMissing := false
-			if im, ok := args["invite_missing"].(bool); ok {
-				inviteMissing = im
-			}
-
 			client, err := tools.GetClient(ctx)
 			if err != nil {
 				return tools.ErrorResultf("failed to get client: %v", err), nil
 			}
 
-			group := client.GetGroup(gid)
-			if err := group.AddMember(email, inviteMissing); err != nil {
+			// Step 1: create the account if there is none, so the add below
+			// finds it. Step 2: the add, with invite_missing, which for an
+			// email that still has no account (SSO domain, or step 1
+			// refused) only emails a legacy sign-up notice.
+			step := createAccount(client.InviteUser, email)
+
+			response, err := client.GetGroup(gid).AddMemberWithResult(email, true)
+			if err != nil {
 				return tools.ErrorResultf("failed to add group member: %v", err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
-				"success": true,
-				"message": fmt.Sprintf("Successfully added member %s to group %s", email, gid),
-				"gid":     gid,
-				"email":   email,
-			}), nil
+			if response.InviteSent() {
+				return tools.SuccessResult(step.result(email, gid, outcomeInviteSent, "")), nil
+			}
+			return tools.SuccessResult(step.result(email, gid, outcomeAdded, "member")), nil
 		},
 	})
 }
@@ -312,19 +312,20 @@ func RegisterRemoveGroupMember() {
 func RegisterAddGroupOwner() {
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        "add_group_owner",
-		Description: "Add owner to group",
+		Description: "Add owner to group, creating their account if needed",
 		Profile:     "platform_admin",
 		RequiresOID: false, // User-level operation
 		Schema: mcp.NewTool("add_group_owner",
-			mcp.WithDescription("Add a user as an owner of the group. User must be a group owner."),
+			mcp.WithDescription("Add a user as an owner of the group. User must be a group owner. "+
+				"If the email has no LimaCharlie account, the account is created and the person is emailed a link to set a password (needs a user identity, not an organization API key), so they can be added right away. "+
+				"Returns outcome: 'added', or 'invite_sent' (nobody added: the email's domain enforces SSO, so the person signs in once with company SSO and is then added again; or no account could be created and a sign-up email was sent instead). "+
+				"Adding someone already an owner is a no-op reported as 'added'. Also returns account_created, sso_required and a note."),
 			mcp.WithString("gid",
 				mcp.Required(),
 				mcp.Description("Group ID")),
 			mcp.WithString("email",
 				mcp.Required(),
 				mcp.Description("Email address of the user to add as owner")),
-			mcp.WithBoolean("invite_missing",
-				mcp.Description("If true, send an invite to users who don't have a LimaCharlie account (default: false)")),
 			mcp.WithDestructiveHintAnnotation(false),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -338,27 +339,26 @@ func RegisterAddGroupOwner() {
 				return tools.ErrorResult("email parameter is required"), nil
 			}
 
-			inviteMissing := false
-			if im, ok := args["invite_missing"].(bool); ok {
-				inviteMissing = im
-			}
-
 			client, err := tools.GetClient(ctx)
 			if err != nil {
 				return tools.ErrorResultf("failed to get client: %v", err), nil
 			}
 
-			group := client.GetGroup(gid)
-			if err := group.AddOwner(email, inviteMissing); err != nil {
+			// Step 1: create the account if there is none, so the add below
+			// finds it. Step 2: the add, with invite_missing, which for an
+			// email that still has no account (SSO domain, or step 1
+			// refused) only emails a legacy sign-up notice.
+			step := createAccount(client.InviteUser, email)
+
+			response, err := client.GetGroup(gid).AddOwnerWithResult(email, true)
+			if err != nil {
 				return tools.ErrorResultf("failed to add group owner: %v", err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
-				"success": true,
-				"message": fmt.Sprintf("Successfully added owner %s to group %s", email, gid),
-				"gid":     gid,
-				"email":   email,
-			}), nil
+			if response.InviteSent() {
+				return tools.SuccessResult(step.result(email, gid, outcomeInviteSent, "")), nil
+			}
+			return tools.SuccessResult(step.result(email, gid, outcomeAdded, "owner")), nil
 		},
 	})
 }
