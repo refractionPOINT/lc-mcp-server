@@ -154,7 +154,7 @@ func TestHighRiskToolClassification(t *testing.T) {
 		"delete_output":           {false, true, true, false, "Sensitive write"},
 		"mailsec_purge_tenant":    {false, true, true, true, "Sensitive write"},
 		"mailsec_test_connection": {false, true, true, true, "Sensitive write"},
-		// invite_missing emails an invite to an external address on every call.
+		// These create an account and email a set-password link (or a legacy sign-up email) to an external address.
 		"add_org_user":     {false, false, false, true, "Write"},
 		"add_group_member": {false, false, false, true, "Write"},
 		"set_user_role":    {false, true, true, false, "Sensitive write"},

@@ -89,12 +89,6 @@ type OrganizationClient interface {
 	FPRuleAdd(name lc.FPRuleName, detection interface{}, opts ...lc.FPRuleOptions) error
 	FPRuleDelete(name lc.FPRuleName) error
 
-	// YARA Rules
-	YaraListRules() (lc.YaraRules, error)
-	YaraGetSource(sourceName string) (string, error)
-	YaraSourceAdd(sourceName string, source lc.YaraSource) error
-	YaraSourceDelete(sourceName string) error
-
 	// Historical Data & Queries
 	GetHistoricEvents(sensorID string, req lc.HistoricEventsRequest) (chan lc.IteratedEvent, func(), error)
 	Query(req lc.QueryRequest) (*lc.QueryResponse, error)

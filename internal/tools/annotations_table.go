@@ -7,10 +7,10 @@ package tools
 // A new tool MUST add an entry here (TestEveryRegisteredToolIsClassified).
 var toolAnnotations = map[string]Annotation{
 	// --- admin ---
-	"add_group_member":       write().Open(),   // group.AddMember adds an email to members; invite_missing emails an LC invite to an arbitrary external address on every call (no dedupe), so not idempotent and open-world; an existing member is left unchanged by the backend (no role overwrite)
-	"add_group_owner":        write().Open(),   // group.AddOwner adds an owner; invite_missing emails an LC invite to an arbitrary external address on every call (no dedupe), so not idempotent and open-world; an existing member is left unchanged by the backend (no role overwrite)
+	"add_group_member":       write().Open(),   // group.AddMember adds an email to members; creates the account (POST /invite/user, emails a set-password link once) when the address has none, and with an SSO domain or non-user credentials falls back to a legacy sign-up email on every call, so not idempotent and open-world; an existing member is left unchanged by the backend (no role overwrite)
+	"add_group_owner":        write().Open(),   // group.AddOwner adds an owner; creates the account (POST /invite/user, emails a set-password link once) when the address has none, and with an SSO domain or non-user credentials falls back to a legacy sign-up email on every call, so not idempotent and open-world; an existing member is left unchanged by the backend (no role overwrite)
 	"add_org_to_group":       write().Idem(),   // group.AddOrg links an org to a group (additive; repeat is no-op)
-	"add_org_user":           write().Open(),   // org.AddUser POST orgs/{oid}/users with role; invite_missing emails an LC invite to an arbitrary external address on every call (no dedupe), so not idempotent and open-world; an existing member is left unchanged by the backend (no role overwrite)
+	"add_org_user":           write().Open(),   // org.AddUser POST orgs/{oid}/users with role; creates the account (POST /invite/user, emails a set-password link once) when the address has none, and with an SSO domain or non-user credentials falls back to a legacy sign-up email on every call, so not idempotent and open-world; an existing member is left unchanged by the backend (no role overwrite)
 	"add_user_permission":    write().Idem(),   // org.AddUserPermission appends one permission (additive, repeat is no-op)
 	"create_api_key":         write(),          // org.CreateAPIKeyWithOptions mints a new key each call (new key_hash); additive
 	"create_group":           write(),          // client.CreateGroup mints a new gid each call; additive
@@ -409,10 +409,7 @@ var toolAnnotations = map[string]Annotation{
 	"delete_dr_general_rule":      destroy().Idem(), // Deletes a named org config record via org.DRRuleDelete(general ns); delete-by-name is idempotent, LC-internal only
 	"delete_dr_managed_rule":      destroy().Idem(), // Deletes a named org config record via org.DRRuleDelete(managed ns); delete-by-name is idempotent, LC-internal only
 	"delete_dr_service_rule":      destroy().Idem(), // Deletes a named org config record via org.DRRuleDelete(service ns); delete-by-name is idempotent, LC-internal only
-	"delete_exfil_rule":           destroy().Idem(), // Deletes a named org config record via ExfilRuleEvent/WatchDelete by name; delete-by-name is idempotent, LC-internal only
 	"delete_fp_rule":              destroy().Idem(), // Deletes a named org config record via org.FPRuleDelete; delete-by-name is idempotent, LC-internal only
-	"delete_yara_rule":            destroy().Idem(), // Deletes a named org config record via org.YaraSourceDelete; delete-by-name is idempotent, LC-internal only
-	"delete_yara_ruleset":         destroy().Idem(), // Deletes a named org config record via org.YaraRuleDelete; delete-by-name is idempotent, LC-internal only
 	"disable_dr_rule":             destroy().Idem(), // setHiveRecordEnabled flips usr_mtd.enabled=false on dr-general/managed record; stops detection, reversible toggle
 	"disable_fp_rule":             destroy().Idem(), // setHiveRecordEnabled flips usr_mtd.enabled=false on fp record; FP suppression off, reversible toggle
 	"enable_dr_rule":              write().Idem(),   // setHiveRecordEnabled sets usr_mtd.enabled=true on dr hive record; re-enable toggle
@@ -422,25 +419,16 @@ var toolAnnotations = map[string]Annotation{
 	"get_dr_managed_rule":         read(),           // Pure read of org config via org.DRRules(managed) lookup
 	"get_fp_rule":                 read(),           // Pure read of org config via org.FPRules lookup
 	"get_fp_rules":                read(),           // Pure read of org config via org.FPRules
-	"get_yara_rule":               read(),           // Pure read of org config via org.YaraGetSource
 	"import_dr_rules":             destroy().Idem(), // Default mode batch SetRecord upsert of dr-general/managed rules (overwrites); dry_run only validates but writing is the default
 	"list_dr_general_rules":       read(),           // Pure read of org config via org.DRRules(general)
 	"list_dr_managed_rules":       read(),           // Pure read of org config via org.DRRules(managed)
 	"list_dr_service_rules":       read(),           // Pure read of org config via org.DRRules(service)
-	"list_exfil_rules":            read(),           // Pure read of org config via org.ExfilRules
-	"list_yara_rules":             read(),           // Pure read of org config via org.YaraListSources + YaraListRules
-	"list_yara_sources":           read(),           // Pure read of org config via org.YaraListSources
 	"set_dr_general_rule":         destroy().Idem(), // Upserts dr-general via hive.SetRecord, overwrites existing rule content
 	"set_dr_managed_rule":         destroy().Idem(), // Upserts dr-managed via hive.SetRecord, overwrites existing rule content
 	"set_dr_service_rule":         destroy().Idem(), // org.DRRuleAdd IsReplace=true, IsEnabled=true: overwrites existing service rule and forces enabled (drops disabled state)
-	"set_exfil_event_rule":        destroy().Idem(), // org.ExfilRuleEventAdd upserts by name, overwrites existing exfil rule; data stays within LC
-	"set_exfil_watch_rule":        destroy().Idem(), // org.ExfilRuleWatchAdd upserts by name, overwrites existing exfil rule; data stays within LC
 	"set_fp_rule":                 destroy().Idem(), // Upserts fp hive via hive.SetRecord, overwrites existing rule content
-	"set_yara_rule":               destroy().Idem(), // org.YaraSourceAdd upserts YARA source by name, overwrites existing
-	"set_yara_ruleset":            destroy().Idem(), // org.YaraRuleAdd upserts deployed rule-set by name (sensor mapping), overwrites; LC stores config only
 	"validate_dr_rule_components": read(),           // org.ValidateDRRule against LC Replay service (rule_name path only reads DRRules); no writes
 	"validate_usp_mapping":        read(),           // org.ValidateUSPMappingWithContext tests mapping against sample input via LC API; no persistence
-	"validate_yara_rule":          read(),           // Client-side heuristic regex check only; no API call
 	// --- schemas ---
 	"get_event_schema":                          read(),           // Pure read via org.GetSchema
 	"get_event_schemas_batch":                   read(),           // Pure read via org.GetSchema per event
