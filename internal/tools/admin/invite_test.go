@@ -326,6 +326,10 @@ func TestAddUserToolsSayWhenTheAddOutcomeIsUnknown(t *testing.T) {
 				_ = conn.Close()
 			}
 		},
+		"unparseable answer": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"succ`))
+		},
 		"bad gateway": func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte(`{"error":"bad gateway"}`))
@@ -354,20 +358,42 @@ func TestAddUserToolsSayWhenTheAddOutcomeIsUnknown(t *testing.T) {
 				assert.Contains(t, toolText(res), c.check)
 			})
 		}
-		t.Run(c.name+"/refusal", func(t *testing.T) {
-			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if strings.HasSuffix(r.URL.Path, "/invite/user") {
-					_, _ = w.Write([]byte(`{"exists":true}`))
-					return
-				}
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"error":"not allowed"}`))
+		for _, refusal := range []int{http.StatusForbidden, http.StatusNotFound} {
+			t.Run(c.name+"/refusal "+http.StatusText(refusal), func(t *testing.T) {
+				fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if strings.HasSuffix(r.URL.Path, "/invite/user") {
+						_, _ = w.Write([]byte(`{"exists":true}`))
+						return
+					}
+					w.WriteHeader(refusal)
+					_, _ = w.Write([]byte(`{"error":"not allowed"}`))
+				})
+				res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, c.oid), c.args)
+				require.NoError(t, err)
+				require.True(t, res.IsError)
+				assert.NotContains(t, toolText(res), "may or may not")
 			})
-			res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, c.oid), c.args)
-			require.NoError(t, err)
-			require.True(t, res.IsError)
-			assert.NotContains(t, toolText(res), "may or may not")
-		})
+		}
 	}
+}
+
+// An SSO domain gets the legacy email from the add: after an unconfirmed add the
+// caller is told to wait for the sign-in instead of adding again.
+func TestAddUserToolsTellAnSSOCallerToWaitAfterAnUnconfirmedAdd(t *testing.T) {
+	reg, ok := tools.GetTool("add_org_user")
+	require.True(t, ok)
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/invite/user") {
+			_, _ = w.Write([]byte(`{"sso_required":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, inviteOID),
+		map[string]any{"email": "new.person@example.com", "role": "Operator"})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	assert.Contains(t, toolText(res), "wait until the person has signed in")
 }

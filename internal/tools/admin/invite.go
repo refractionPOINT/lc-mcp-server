@@ -118,17 +118,18 @@ func (s accountStep) note(outcome string) string {
 }
 
 // addMayHaveBeenApplied reports whether a failed add (step 2) may have been
-// applied before the failure. The SDK does not replay the add after an
-// ambiguous failure, so a transport error, a 5xx or an answer that could not
-// be read reaches the tool as is; only 401, 403 and 429 are known to have
-// changed nothing.
+// applied before the failure. The SDK stops after an unconfirmed attempt, so a
+// transport error, a 5xx or an answer that could not be read reaches the tool
+// as is. A 4xx refusal changed nothing, except 400: the gateway also answers
+// 400 for a failure after a write or an email (as step 1 does, see
+// createAccount), so it stays unconfirmed.
 func addMayHaveBeenApplied(err error) bool {
 	var restErr lc.RESTError
 	if !errors.As(err, &restErr) {
 		return true
 	}
-	switch restErr.StatusCode() {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+	status := restErr.StatusCode()
+	if status >= 400 && status < 500 && status != http.StatusBadRequest {
 		return false
 	}
 	return true
@@ -140,7 +141,10 @@ func addMayHaveBeenApplied(err error) bool {
 func (s accountStep) addFailure(what string, err error, check string) string {
 	msg := fmt.Sprintf("%s: %v", what, err)
 	if addMayHaveBeenApplied(err) {
-		msg += fmt.Sprintf(" Note: the add was not confirmed and is not retried, so the person may or may not have been added (and a legacy sign-up email may have been sent); check with %s before adding again.", check)
+		msg += fmt.Sprintf(" Note: the add was not confirmed (the SDK stops after the unconfirmed attempt), so the person may or may not have been added, and a legacy sign-up email may have been sent. Check with %s before adding again; a person missing from that list was not added, but adding again can send another sign-up email.", check)
+		if s.ssoRequired {
+			msg += " This email's domain enforces single sign-on: wait until the person has signed in once before adding again."
+		}
 	}
 	switch {
 	case s.created:
