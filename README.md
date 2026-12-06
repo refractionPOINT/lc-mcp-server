@@ -13,7 +13,7 @@ This server bridges AI assistants and the LimaCharlie security platform through 
 - **Query telemetry** with natural language (translated to LCQL)
 - **Investigate endpoints** in real-time (processes, network, files)
 - **Respond to threats** (isolate hosts, tag sensors, task endpoints)
-- **Manage detections** (D&R rules, YARA rules, false positives)
+- **Manage detections** (D&R rules, false positives)
 - **Administer platforms** (outputs, integrations, configurations)
 - **Generate security content** with AI (rules, queries, playbooks)
 - **Review CloudSec and CodeSec** findings, repository scans, images and coverage
@@ -155,7 +155,7 @@ The server organizes tools into profiles for different use cases:
 | **live_investigation** | Real-time endpoint inspection | Process lists, network connections, YARA scanning, artifacts |
 | **threat_response** | Incident response actions | Isolation, sensor tasking/tagging, memory dump, mass-tag |
 | **fleet_management** | Sensor deployment and lifecycle | Installation keys, cloud sensors, tag lookup, sensor export, upgrades |
-| **detection_engineering** | Detection rule management | D&R/FP/YARA rules, exfil, MITRE ATT&CK |
+| **detection_engineering** | Detection rule management | D&R/FP rules, MITRE ATT&CK |
 | **platform_admin** | Complete platform control | Outputs, integrations, lookups, secrets, billing, pricing and cost estimates, vulnerability, hive/adapter management |
 | **ai_powered** | AI-assisted content generation | Auto-generate rules/queries; AI sessions, usage, memory |
 | **investigation_management** | Case management | Cases, notes, entities, detections, telemetry, artifacts |
@@ -410,7 +410,7 @@ lc-mcp-server/
 │       ├── investigation/   # Saved investigations (3 tools)
 │       ├── forensics/       # Live investigation & YARA scanning (16 tools)
 │       ├── response/        # Threat response & tasking (18 tools)
-│       ├── rules/           # D&R/FP/YARA/exfil (31 tools)
+│       ├── rules/           # D&R/FP (21 tools)
 │       ├── cases/           # Case management (15 tools)
 │       ├── vulnerability/   # Vulnerability management (14 tools)
 │       ├── feedback/        # Feedback requests & channels (6 tools)

@@ -46,6 +46,10 @@ type accountStep struct {
 	refused bool
 	// err is any other failure of the step.
 	err error
+	// ambiguous: err may have happened after the account was created (a
+	// transport error or a 5xx, which the SDK does not replay), as opposed to
+	// a refusal (4xx), where nothing was created.
+	ambiguous bool
 }
 
 // createAccount is step 1 of giving a person with no LimaCharlie account
@@ -62,7 +66,8 @@ func createAccount(invite func(email string) (*lc.InviteUserResponse, error), em
 			return accountStep{refused: true}
 		}
 		slog.Warn("POST /invite/user failed, continuing with the add", "error", err)
-		return accountStep{err: err}
+		definitiveRefusal := errors.As(err, &restErr) && restErr.StatusCode() >= 400 && restErr.StatusCode() < 500
+		return accountStep{err: err, ambiguous: !definitiveRefusal}
 	}
 	return accountStep{created: resp.AccountCreated(), ssoRequired: resp.SSORequired}
 }
@@ -95,9 +100,26 @@ func (s accountStep) note(outcome string) string {
 		}
 	}
 	if s.err != nil {
-		parts = append(parts, fmt.Sprintf("Creating the account failed (%v); the add was still attempted.", s.err))
+		if s.ambiguous {
+			parts = append(parts, fmt.Sprintf("Creating the account may not have completed (%v), so the person may already have received a set-password link; the add was still attempted.", s.err))
+		} else {
+			parts = append(parts, fmt.Sprintf("Creating the account failed (%v); the add was still attempted.", s.err))
+		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// addFailure is the error text when the add (step 2) fails after step 1 ran:
+// step 1 is not undone, so say what it did.
+func (s accountStep) addFailure(what string, err error) string {
+	msg := fmt.Sprintf("%s: %v", what, err)
+	switch {
+	case s.created:
+		msg += " Note: before the add failed, an account was created for this email and a set-password link was emailed; the person now has an account, so retrying will report account_created=false."
+	case s.err != nil && s.ambiguous:
+		msg += fmt.Sprintf(" Note: creating the account may have completed before the add failed (%v), so the person may have an account and a set-password link.", s.err)
+	}
+	return msg
 }
 
 // result builds the response for an add whose step 2 ended in outcome.

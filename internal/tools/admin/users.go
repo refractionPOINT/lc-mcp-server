@@ -124,7 +124,7 @@ func RegisterAddOrgUser() {
 
 			response, err := org.AddUser(email, true, role)
 			if err != nil {
-				return tools.ErrorResultf("failed to add user: %v", err), nil
+				return tools.ErrorResult(step.addFailure("failed to add user", err)), nil
 			}
 
 			// Only a new grant echoes the role back; an existing member gets

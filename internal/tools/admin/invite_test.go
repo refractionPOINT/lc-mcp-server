@@ -172,3 +172,69 @@ func TestAddUserToolsHaveNoInviteMissingParameter(t *testing.T) {
 		assert.False(t, has, name)
 	}
 }
+
+// Step 1 is not undone when the add fails: the error says what it did.
+func TestAddUserToolsReportAnAccountCreatedBeforeAFailedAdd(t *testing.T) {
+	gw := func(inviteStatus int, invite string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/invite/user") {
+				w.WriteHeader(inviteStatus)
+				_, _ = w.Write([]byte(invite))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"not allowed"}`))
+		}
+	}
+	calls := map[string]map[string]any{
+		"add_org_user":     {"email": "new.person@example.com", "role": "Operator"},
+		"add_group_member": {"gid": testGroup, "email": "new.person@example.com"},
+		"add_group_owner":  {"gid": testGroup, "email": "new.person@example.com"},
+	}
+	for name, args := range calls {
+		reg, ok := tools.GetTool(name)
+		require.True(t, ok, name)
+		oid := ""
+		if name == "add_org_user" {
+			oid = inviteOID
+		}
+		t.Run(name+"/account created, add refused", func(t *testing.T) {
+			fakeAPI.Handle(t, gw(200, `{}`))
+			res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, oid), args)
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			assert.Contains(t, toolText(res), "not allowed")
+			assert.Contains(t, toolText(res), "an account was created for this email")
+		})
+		t.Run(name+"/nothing created, add refused", func(t *testing.T) {
+			fakeAPI.Handle(t, gw(200, `{"exists":true}`))
+			res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, oid), args)
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			assert.NotContains(t, toolText(res), "account was created")
+		})
+		t.Run(name+"/step 1 outcome unknown, add refused", func(t *testing.T) {
+			fakeAPI.Handle(t, gw(502, `{"error":"bad gateway"}`))
+			res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, oid), args)
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			assert.Contains(t, toolText(res), "may have completed")
+		})
+	}
+}
+
+// An unknown outcome of step 1 is reported as such, not as a failure.
+func TestAddUserToolsSayWhenAccountCreationIsUnknown(t *testing.T) {
+	reg, ok := tools.GetTool("add_org_user")
+	require.True(t, ok)
+	fakeAPI.Handle(t, inviteGateway(502, `{"error":"bad gateway"}`, `{"success":true,"role":"Operator"}`))
+	res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, inviteOID),
+		map[string]any{"email": "new.person@example.com", "role": "Operator"})
+	require.NoError(t, err)
+	out := decodeResult(t, res)
+	assert.Equal(t, "added", out["outcome"])
+	assert.Equal(t, false, out["account_created"])
+	assert.Contains(t, out["note"], "may not have completed")
+	assert.NotContains(t, out["note"], "failed")
+}

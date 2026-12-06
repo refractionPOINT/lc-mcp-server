@@ -249,7 +249,7 @@ func RegisterAddGroupMember() {
 
 			response, err := client.GetGroup(gid).AddMemberWithResult(email, true)
 			if err != nil {
-				return tools.ErrorResultf("failed to add group member: %v", err), nil
+				return tools.ErrorResult(step.addFailure("failed to add group member", err)), nil
 			}
 
 			if response.InviteSent() {
@@ -352,7 +352,7 @@ func RegisterAddGroupOwner() {
 
 			response, err := client.GetGroup(gid).AddOwnerWithResult(email, true)
 			if err != nil {
-				return tools.ErrorResultf("failed to add group owner: %v", err), nil
+				return tools.ErrorResult(step.addFailure("failed to add group owner", err)), nil
 			}
 
 			if response.InviteSent() {
