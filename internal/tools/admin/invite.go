@@ -85,13 +85,6 @@ func createAccount(invite func(email string) (*lc.InviteUserResponse, error), em
 	return accountStep{failed: true, ambiguous: !definitive, detail: fmt.Sprintf("HTTP %d", status)}
 }
 
-func emailDomain(email string) string {
-	if i := strings.LastIndex(email, "@"); i >= 0 {
-		return email[i+1:]
-	}
-	return ""
-}
-
 // note explains an outcome the caller might not expect, or says nothing.
 func (s accountStep) note(outcome string) string {
 	var parts []string
@@ -124,10 +117,31 @@ func (s accountStep) note(outcome string) string {
 	return strings.Join(parts, " ")
 }
 
+// addMayHaveBeenApplied reports whether a failed add (step 2) may have been
+// applied before the failure. The SDK does not replay the add after an
+// ambiguous failure, so a transport error, a 5xx or an answer that could not
+// be read reaches the tool as is; only 401, 403 and 429 are known to have
+// changed nothing.
+func addMayHaveBeenApplied(err error) bool {
+	var restErr lc.RESTError
+	if !errors.As(err, &restErr) {
+		return true
+	}
+	switch restErr.StatusCode() {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
 // addFailure is the error text when the add (step 2) fails after step 1 ran:
-// step 1 is not undone, so say what it did.
-func (s accountStep) addFailure(what string, err error) string {
+// step 1 is not undone, so say what it did. check names the tool that lists
+// who has access, for an add whose outcome is unknown.
+func (s accountStep) addFailure(what string, err error, check string) string {
 	msg := fmt.Sprintf("%s: %v", what, err)
+	if addMayHaveBeenApplied(err) {
+		msg += fmt.Sprintf(" Note: the add was not confirmed and is not retried, so the person may or may not have been added (and a legacy sign-up email may have been sent); check with %s before adding again.", check)
+	}
 	switch {
 	case s.created:
 		msg += " Note: before the add failed, an account was created for this email and a set-password link was emailed; the person now has an account, so retrying will report account_created=false."

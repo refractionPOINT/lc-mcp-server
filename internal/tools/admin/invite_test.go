@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -299,5 +300,74 @@ func TestAddUserToolsRejectAnUnrecognizedAnswer(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, res.IsError, name)
 		assert.Contains(t, toolText(res), "unrecognized answer", name)
+	}
+}
+
+// The add (step 2) is not replayed by the SDK after a lost answer, so a
+// transport error or a 5xx reaches the tool: the person may or may not have
+// been added, and the tool says so (and where to check) instead of reporting a
+// wrong outcome. A refusal that changed nothing gets no such note.
+func TestAddUserToolsSayWhenTheAddOutcomeIsUnknown(t *testing.T) {
+	cases := []struct {
+		name  string
+		args  map[string]any
+		oid   string
+		check string
+	}{
+		{name: "add_org_user", args: map[string]any{"email": "new.person@example.com", "role": "Operator"}, oid: inviteOID, check: "list_org_users"},
+		{name: "add_group_member", args: map[string]any{"gid": testGroup, "email": "new.person@example.com"}, check: "get_group_info"},
+		{name: "add_group_owner", args: map[string]any{"gid": testGroup, "email": "new.person@example.com"}, check: "get_group_info"},
+	}
+	// How the add fails: the connection drops with no answer, or a 5xx.
+	failures := map[string]func(w http.ResponseWriter){
+		"transport error": func(w http.ResponseWriter) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		},
+		"bad gateway": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"bad gateway"}`))
+		},
+	}
+	for _, c := range cases {
+		reg, ok := tools.GetTool(c.name)
+		require.True(t, ok, c.name)
+		for fname, fail := range failures {
+			t.Run(c.name+"/"+fname, func(t *testing.T) {
+				var adds atomic.Int32
+				fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "/invite/user") {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"exists":true}`))
+						return
+					}
+					adds.Add(1)
+					fail(w)
+				})
+				res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, c.oid), c.args)
+				require.NoError(t, err)
+				require.True(t, res.IsError)
+				assert.EqualValues(t, 1, adds.Load(), "the add must not be replayed")
+				assert.Contains(t, toolText(res), "may or may not have been added")
+				assert.Contains(t, toolText(res), c.check)
+			})
+		}
+		t.Run(c.name+"/refusal", func(t *testing.T) {
+			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/invite/user") {
+					_, _ = w.Write([]byte(`{"exists":true}`))
+					return
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"not allowed"}`))
+			})
+			res, err := reg.Invoke(fakeAPI.Context(t, auth.AuthModeUIDOAuth, c.oid), c.args)
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			assert.NotContains(t, toolText(res), "may or may not")
+		})
 	}
 }

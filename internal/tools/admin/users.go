@@ -125,14 +125,14 @@ func RegisterAddOrgUser() {
 
 			response, err := org.AddUser(email, true, role)
 			if err != nil {
-				return tools.ErrorResult(step.addFailure("failed to add user", err)), nil
+				return tools.ErrorResult(step.addFailure("failed to add user", err, "list_org_users")), nil
 			}
 
 			// Only a new grant echoes the role back; an existing member gets
 			// {success} alone and keeps their current role.
 			switch {
 			case !response.Success && !response.InviteSent:
-				return tools.ErrorResult(step.addFailure("failed to add user", errors.New("unrecognized answer from the API (neither success nor invite_sent)"))), nil
+				return tools.ErrorResult(step.addFailure("failed to add user", errors.New("unrecognized answer from the API (neither success nor invite_sent)"), "list_org_users")), nil
 			case response.InviteSent:
 				return tools.SuccessResult(step.result(email, "", outcomeInviteSent, "")), nil
 			case response.Role == "":
