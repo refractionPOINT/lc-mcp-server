@@ -1,0 +1,162 @@
+package hive
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// savedQueryAPI answers the calls run_saved_query makes through the real SDK: the
+// org's service URLs (search served by the same fake), the saved query record, and
+// a Search API query whose pages each carry rowsPerPage rows. It counts the pages
+// fetched and the cancels received.
+type savedQueryAPI struct {
+	pages       int
+	rowsPerPage int
+	// partial, keyed by 1-based page number, is that page's "partial" block.
+	partial  map[int]map[string]any
+	pageGets atomic.Int32
+	cancels  atomic.Int32
+}
+
+func (s *savedQueryAPI) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		p := r.URL.Path
+		switch {
+		case strings.HasSuffix(p, "/orgs/"+orgA+"/url"):
+			_, _ = fmt.Fprintf(w, `{"url":{"search":%q}}`, fakeAPI.Server.URL)
+		case strings.Contains(p, "/hive/query/"+orgA+"/my-query/data"):
+			_, _ = w.Write([]byte(`{"data":{"query":"-1h | * | NEW_PROCESS | *"}}`))
+		case r.Method == http.MethodPost && p == "/v1/search":
+			_, _ = w.Write([]byte(`{"queryId":"q-1"}`))
+		case r.Method == http.MethodGet && p == "/v1/search/q-1":
+			n := int(s.pageGets.Add(1))
+			rows := make([]map[string]any, 0, s.rowsPerPage)
+			for i := 0; i < s.rowsPerPage; i++ {
+				rows = append(rows, map[string]any{"data": map[string]any{"page": n, "i": i}})
+			}
+			page := map[string]any{"type": "events", "rows": rows}
+			if n < s.pages {
+				page["nextToken"] = fmt.Sprintf("t-%d", n+1)
+			}
+			poll := map[string]any{"completed": true, "results": []any{page}}
+			if p, ok := s.partial[n]; ok {
+				poll["partial"] = p
+			}
+			_ = json.NewEncoder(w).Encode(poll)
+		case r.Method == http.MethodDelete && p == "/v1/search/q-1":
+			s.cancels.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, p)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}
+}
+
+func runSavedQuery(t *testing.T, args map[string]interface{}) map[string]any {
+	t.Helper()
+	ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, orgA)
+	res, err := tools.CallTool(ctx, "run_saved_query", args)
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(res))
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resultText(res)), &out))
+	return out
+}
+
+// TestRunSavedQueryHonoursLimit drives run_saved_query through the real SDK and the
+// Search API. A whole-query SDK call would fetch every page before a limit could
+// apply, so the tool reads page by page: it must stop fetching once the limit is
+// met and cancel the search it leaves unfinished.
+func TestRunSavedQueryHonoursLimit(t *testing.T) {
+	t.Run("stops at the limit and cancels the unfinished search", func(t *testing.T) {
+		api := &savedQueryAPI{pages: 5, rowsPerPage: 3}
+		fakeAPI.Handle(t, api.handler(t))
+
+		out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query", "limit": float64(4)})
+
+		assert.Equal(t, float64(4), out["count"])
+		assert.Len(t, out["results"], 4)
+		assert.Equal(t, true, out["has_more"])
+		assert.Equal(t, int32(2), api.pageGets.Load(), "pages past the limit are not fetched")
+		assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
+	})
+
+	t.Run("limit met exactly at a page boundary with more pages left", func(t *testing.T) {
+		api := &savedQueryAPI{pages: 3, rowsPerPage: 2}
+		fakeAPI.Handle(t, api.handler(t))
+
+		out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query", "limit": float64(2)})
+
+		assert.Equal(t, float64(2), out["count"])
+		assert.Equal(t, true, out["has_more"])
+		assert.Equal(t, int32(1), api.pageGets.Load())
+		assert.Equal(t, int32(1), api.cancels.Load())
+	})
+
+	t.Run("no limit reads every page and cancels nothing", func(t *testing.T) {
+		api := &savedQueryAPI{pages: 3, rowsPerPage: 2}
+		fakeAPI.Handle(t, api.handler(t))
+
+		out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query"})
+
+		assert.Equal(t, float64(6), out["count"])
+		assert.Equal(t, false, out["has_more"])
+		assert.Equal(t, int32(3), api.pageGets.Load())
+		assert.Equal(t, int32(0), api.cancels.Load(), "a finished search is not cancelled")
+		assert.NotContains(t, out, "cursor")
+	})
+
+	t.Run("limit equal to the whole result is not reported as more", func(t *testing.T) {
+		api := &savedQueryAPI{pages: 2, rowsPerPage: 2}
+		fakeAPI.Handle(t, api.handler(t))
+
+		out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query", "limit": float64(4)})
+
+		assert.Equal(t, float64(4), out["count"])
+		assert.Equal(t, false, out["has_more"])
+		assert.Equal(t, int32(0), api.cancels.Load())
+	})
+
+	t.Run("a non-positive limit is refused before any query", func(t *testing.T) {
+		api := &savedQueryAPI{pages: 1, rowsPerPage: 1}
+		fakeAPI.Handle(t, api.handler(t))
+		ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, orgA)
+
+		res, err := tools.CallTool(ctx, "run_saved_query", map[string]interface{}{"query_name": "my-query", "limit": float64(0)})
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		assert.Contains(t, resultText(res), "limit must be greater than 0")
+		assert.Empty(t, fakeAPI.Requests())
+	})
+}
+
+// TestRunSavedQueryReportsPartialResults checks that a search the Search API
+// marks as non-exhaustive is reported as such, and that pages not read (the
+// limit stopped first) contribute nothing.
+func TestRunSavedQueryReportsPartialResults(t *testing.T) {
+	api := &savedQueryAPI{pages: 3, rowsPerPage: 2, partial: map[int]map[string]any{
+		1: {"reasons": []string{"batch_fetch_error"}, "batchFetchErrors": 1},
+		3: {"reasons": []string{"event_too_large"}, "eventsSkippedTooLarge": 9},
+	}}
+	fakeAPI.Handle(t, api.handler(t))
+
+	out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query", "limit": float64(3)})
+
+	require.Contains(t, out, "partial")
+	partial := out["partial"].(map[string]any)
+	assert.Equal(t, []any{"batch_fetch_error"}, partial["reasons"])
+	assert.Equal(t, float64(1), partial["batchFetchErrors"])
+	assert.NotContains(t, partial, "eventsSkippedTooLarge", "page 3 was never fetched")
+	assert.Equal(t, int32(2), api.pageGets.Load())
+}

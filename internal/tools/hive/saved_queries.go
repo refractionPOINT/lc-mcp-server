@@ -239,7 +239,7 @@ func RegisterRunSavedQuery() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("run_saved_query",
-			mcp.WithDescription("Execute a saved query"),
+			mcp.WithDescription("Execute a saved query. A result with a 'partial' field is incomplete: the search could not read all of the data, and 'partial.reasons' says why."),
 			mcp.WithString("query_name",
 				mcp.Required(),
 				mcp.Description("Name of the saved query to run")),
@@ -256,6 +256,9 @@ func RegisterRunSavedQuery() {
 			limit := math.MaxInt
 			if limitParam, ok := args["limit"].(float64); ok {
 				limit = int(limitParam)
+				if limit <= 0 {
+					return tools.ErrorResultf("limit must be greater than 0 (got %d); omit it for no limit", limit), nil
+				}
 			}
 
 			org, err := getOrganization(ctx)
@@ -282,30 +285,27 @@ func RegisterRunSavedQuery() {
 				return tools.ErrorResult("saved query does not contain a valid query string"), nil
 			}
 
-			// Execute the query
-			queryResp, err := org.Query(lc.QueryRequest{
-				Query:      queryStr,
-				LimitEvent: limit,
+			// Execute the query page by page and stop at the limit. A whole-query
+			// call would fetch every page before the limit could apply. Close cancels
+			// the search server-side when the loop stops before its last page.
+			iter, err := org.QueryAllWithContext(ctx, lc.QueryRequest{
+				Query:  queryStr,
+				Cursor: "-",
 			})
 			if err != nil {
 				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}
+			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			// Extract events from response
-			events := make([]interface{}, 0)
-			if queryResp.Results != nil {
-				for _, evt := range queryResp.Results {
-					events = append(events, evt)
-				}
+			rows, err := tools.CollectLCQLRows(iter, limit)
+			if err != nil {
+				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
-				"results":   events,
-				"count":     len(events),
-				"has_more":  queryResp.Cursor != "",
-				"cursor":    queryResp.Cursor,
+			return tools.SuccessResult(tools.LCQLRowsResult(rows, map[string]interface{}{
+				"count":     len(rows.Rows),
 				"query_str": queryStr,
-			}), nil
+			})), nil
 		},
 	})
 }
