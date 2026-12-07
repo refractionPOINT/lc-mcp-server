@@ -256,6 +256,9 @@ func RegisterRunSavedQuery() {
 			limit := math.MaxInt
 			if limitParam, ok := args["limit"].(float64); ok {
 				limit = int(limitParam)
+				if limit <= 0 {
+					return tools.ErrorResultf("limit must be greater than 0 (got %d); omit it for no limit", limit), nil
+				}
 			}
 
 			org, err := getOrganization(ctx)
@@ -282,28 +285,42 @@ func RegisterRunSavedQuery() {
 				return tools.ErrorResult("saved query does not contain a valid query string"), nil
 			}
 
-			// Execute the query
-			queryResp, err := org.Query(lc.QueryRequest{
-				Query:      queryStr,
-				LimitEvent: limit,
+			// Execute the query page by page and stop at the limit. A whole-query
+			// call would fetch every page before the limit could apply. Close cancels
+			// the search server-side when the loop stops before its last page.
+			iter, err := org.QueryAllWithContext(ctx, lc.QueryRequest{
+				Query:  queryStr,
+				Cursor: "-",
 			})
 			if err != nil {
 				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}
+			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			// Extract events from response
 			events := make([]interface{}, 0)
-			if queryResp.Results != nil {
-				for _, evt := range queryResp.Results {
+			truncated := false
+			for iter.HasMore() && len(events) < limit {
+				resp, err := iter.Next()
+				if err != nil {
+					return tools.ErrorResultf("failed to execute query: %v", err), nil
+				}
+				if resp == nil {
+					break
+				}
+				for _, evt := range resp.Results {
+					if len(events) >= limit {
+						truncated = true
+						break
+					}
 					events = append(events, evt)
 				}
 			}
+			hasMore := truncated || iter.HasMore()
 
 			return tools.SuccessResult(map[string]interface{}{
 				"results":   events,
 				"count":     len(events),
-				"has_more":  queryResp.Cursor != "",
-				"cursor":    queryResp.Cursor,
+				"has_more":  hasMore,
 				"query_str": queryStr,
 			}), nil
 		},

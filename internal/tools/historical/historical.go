@@ -261,11 +261,14 @@ func RegisterRunLCQLQuery() {
 				Cursor: "-", // Enable cursor-based pagination
 			}
 
-			// Get query iterator
-			iter, err := org.QueryAll(queryReq)
+			// Get query iterator. The tool's context bounds every page fetch, and
+			// Close cancels the search server-side when the loop below stops before
+			// the last page (limit reached, or an error).
+			iter, err := org.QueryAllWithContext(ctx, queryReq)
 			if err != nil {
 				return tools.ErrorResultf("failed to create query iterator: %v", err), nil
 			}
+			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
 			// Collect results up to the limit
 			// Use reasonable initial capacity to avoid "makeslice: cap out of range" panic
@@ -296,9 +299,9 @@ func RegisterRunLCQLQuery() {
 					results = append(results, result)
 				}
 
-				// Stop if we've reached the limit
+				// Stop at the limit. Whether more rows exist is decided below:
+				// rows dropped from this page, or pages not fetched.
 				if len(results) >= limit {
-					hasMore = true
 					break
 				}
 			}
@@ -387,11 +390,14 @@ func RegisterRunLCQLQueryFree() {
 				Cursor: "-", // Enable cursor-based pagination
 			}
 
-			// Get query iterator
-			iter, err := org.QueryAll(queryReq)
+			// Get query iterator. The tool's context bounds every page fetch, and
+			// Close cancels the search server-side when the loop below stops before
+			// the last page (limit reached, or an error).
+			iter, err := org.QueryAllWithContext(ctx, queryReq)
 			if err != nil {
 				return tools.ErrorResultf("failed to create query iterator: %v", err), nil
 			}
+			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
 			// Collect results up to the limit
 			// Use reasonable initial capacity to avoid "makeslice: cap out of range" panic
@@ -422,9 +428,9 @@ func RegisterRunLCQLQueryFree() {
 					results = append(results, result)
 				}
 
-				// Stop if we've reached the limit
+				// Stop at the limit. Whether more rows exist is decided below:
+				// rows dropped from this page, or pages not fetched.
 				if len(results) >= limit {
-					hasMore = true
 					break
 				}
 			}

@@ -151,9 +151,15 @@ func (a *AuthContext) Validate() error {
 	return nil
 }
 
+// sdkUserAgent names this server to the LimaCharlie API. The SDK sends it in front
+// of its own versioned User-Agent ("lc-mcp-server limacharlie-sdk-go/<version> ..."),
+// so the API can tell MCP server traffic apart from other programs built on the SDK.
+const sdkUserAgent = "lc-mcp-server"
+
 // GetClientOptions creates LimaCharlie client options from the auth context
 func (a *AuthContext) GetClientOptions() lc.ClientOptions {
 	opts := lc.ClientOptions{
+		UserAgent:   sdkUserAgent,
 		OID:         a.OID,
 		APIKey:      a.APIKey,
 		UID:         a.UID,

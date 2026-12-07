@@ -1,0 +1,151 @@
+package historical
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const queryTestOID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+var fakeAPI *testutil.FakeAPI
+
+func TestMain(m *testing.M) {
+	api, stop := testutil.InstallFakeAPI()
+	fakeAPI = api
+	code := m.Run()
+	stop()
+	os.Exit(code)
+}
+
+// lcqlSearchAPI answers the calls the LCQL tools make through the real SDK: the
+// org's service URLs (search served by the same fake), query validation, and a
+// Search API query whose pages each carry rowsPerPage rows. It counts the pages
+// fetched and the cancels received.
+type lcqlSearchAPI struct {
+	pages       int
+	rowsPerPage int
+	pageGets    atomic.Int32
+	cancels     atomic.Int32
+}
+
+func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		p := r.URL.Path
+		switch {
+		case strings.HasSuffix(p, "/orgs/"+queryTestOID+"/url"):
+			_, _ = fmt.Fprintf(w, `{"url":{"search":%q}}`, fakeAPI.Server.URL)
+		case r.Method == http.MethodPost && p == "/v1/search/validate":
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && p == "/v1/search":
+			_, _ = w.Write([]byte(`{"queryId":"q-1"}`))
+		case r.Method == http.MethodGet && p == "/v1/search/q-1":
+			n := int(s.pageGets.Add(1))
+			rows := make([]map[string]any, 0, s.rowsPerPage)
+			for i := 0; i < s.rowsPerPage; i++ {
+				rows = append(rows, map[string]any{"data": map[string]any{"page": n, "i": i}})
+			}
+			page := map[string]any{"type": "events", "rows": rows}
+			if n < s.pages {
+				page["nextToken"] = fmt.Sprintf("t-%d", n+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"completed": true, "results": []any{page}})
+		case r.Method == http.MethodDelete && p == "/v1/search/q-1":
+			s.cancels.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, p)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}
+}
+
+func callLCQLTool(t *testing.T, tool string, args map[string]interface{}) map[string]any {
+	t.Helper()
+	ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID)
+	res, err := tools.CallTool(ctx, tool, args)
+	require.NoError(t, err)
+	text := lcqlResultText(res)
+	require.False(t, res.IsError, text)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &out))
+	return out
+}
+
+func lcqlResultText(res *mcp.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+// TestLCQLToolsHonourLimit drives run_lcql_query and run_lcql_query_free through the
+// real SDK and the Search API. Each must stop fetching pages once its limit is met,
+// cancel the search it leaves unfinished, and report has_more only when rows remain.
+func TestLCQLToolsHonourLimit(t *testing.T) {
+	for _, tool := range []string{"run_lcql_query", "run_lcql_query_free"} {
+		t.Run(tool, func(t *testing.T) {
+			t.Run("stops at the limit and cancels the unfinished search", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 5, rowsPerPage: 3}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *", "limit": float64(4)})
+
+				assert.Len(t, out["results"], 4)
+				assert.Equal(t, true, out["has_more"])
+				assert.Equal(t, int32(2), api.pageGets.Load(), "pages past the limit are not fetched")
+				assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
+			})
+
+			t.Run("limit met at a page boundary with more pages left", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 3, rowsPerPage: 2}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *", "limit": float64(2)})
+
+				assert.Len(t, out["results"], 2)
+				assert.Equal(t, true, out["has_more"])
+				assert.Equal(t, int32(1), api.pageGets.Load())
+				assert.Equal(t, int32(1), api.cancels.Load())
+			})
+
+			t.Run("limit equal to the whole result is not reported as more", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 2, rowsPerPage: 2}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *", "limit": float64(4)})
+
+				assert.Len(t, out["results"], 4)
+				assert.Equal(t, false, out["has_more"])
+				assert.Equal(t, int32(0), api.cancels.Load(), "a finished search is not cancelled")
+			})
+
+			t.Run("no limit reads every page and cancels nothing", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 3, rowsPerPage: 2}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *"})
+
+				assert.Len(t, out["results"], 6)
+				assert.Equal(t, false, out["has_more"])
+				assert.Equal(t, int32(3), api.pageGets.Load())
+				assert.Equal(t, int32(0), api.cancels.Load())
+			})
+		})
+	}
+}

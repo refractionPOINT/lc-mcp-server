@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,12 +62,13 @@ func TestResolveJWTURL(t *testing.T) {
 	})
 }
 
-// brokerStub plays the credential broker: it records the form it was sent and answers
-// like jwt-generation does.
+// brokerStub plays the credential broker: it records the form and User-Agent it was
+// sent and answers like jwt-generation does.
 type brokerStub struct {
-	mu    sync.Mutex
-	forms []url.Values
-	srv   *httptest.Server
+	mu         sync.Mutex
+	forms      []url.Values
+	userAgents []string
+	srv        *httptest.Server
 }
 
 func newBrokerStub(t *testing.T) *brokerStub {
@@ -77,6 +79,7 @@ func newBrokerStub(t *testing.T) *brokerStub {
 		form, _ := url.ParseQuery(string(body))
 		b.mu.Lock()
 		b.forms = append(b.forms, form)
+		b.userAgents = append(b.userAgents, r.UserAgent())
 		b.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"jwt":"broker.minted.jwt"}`))
@@ -89,6 +92,12 @@ func (b *brokerStub) requests() []url.Values {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]url.Values(nil), b.forms...)
+}
+
+func (b *brokerStub) requestUserAgents() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.userAgents...)
 }
 
 func TestExchangeAPIKeyForJWTHonoursLCJWTURL(t *testing.T) {
@@ -114,6 +123,7 @@ func TestGetClientOptionsCarriesJWTURL(t *testing.T) {
 
 	t.Setenv("LC_JWT_URL", "http://127.0.0.1:41234")
 	assert.Equal(t, "http://127.0.0.1:41234", a.GetClientOptions().JWTURL)
+	assert.Equal(t, sdkUserAgent, a.GetClientOptions().UserAgent)
 }
 
 // End to end through the real SDK client the stdio server builds: the JWT the SDK
@@ -146,6 +156,11 @@ func TestSDKCacheMintsThroughLCJWTURL(t *testing.T) {
 	require.Len(t, reqs, 1)
 	assert.Equal(t, "9a1b2c3d-1111-4222-8333-444455556666", reqs[0].Get("secret"))
 	assert.Equal(t, a.OID, reqs[0].Get("oid"))
+
+	// The SDK client names this server in front of its own versioned User-Agent.
+	uas := b.requestUserAgents()
+	require.Len(t, uas, 1)
+	assert.True(t, strings.HasPrefix(uas[0], sdkUserAgent+" limacharlie-sdk-go/"), "User-Agent %q", uas[0])
 }
 
 // The SDK's file loader starts from empty options; the wrapper must keep the overrides.
