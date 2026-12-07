@@ -21,8 +21,10 @@ import (
 type savedQueryAPI struct {
 	pages       int
 	rowsPerPage int
-	pageGets    atomic.Int32
-	cancels     atomic.Int32
+	// partial, keyed by 1-based page number, is that page's "partial" block.
+	partial  map[int]map[string]any
+	pageGets atomic.Int32
+	cancels  atomic.Int32
 }
 
 func (s *savedQueryAPI) handler(t *testing.T) http.HandlerFunc {
@@ -46,7 +48,11 @@ func (s *savedQueryAPI) handler(t *testing.T) http.HandlerFunc {
 			if n < s.pages {
 				page["nextToken"] = fmt.Sprintf("t-%d", n+1)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"completed": true, "results": []any{page}})
+			poll := map[string]any{"completed": true, "results": []any{page}}
+			if p, ok := s.partial[n]; ok {
+				poll["partial"] = p
+			}
+			_ = json.NewEncoder(w).Encode(poll)
 		case r.Method == http.MethodDelete && p == "/v1/search/q-1":
 			s.cancels.Add(1)
 			_, _ = w.Write([]byte(`{}`))
@@ -133,4 +139,24 @@ func TestRunSavedQueryHonoursLimit(t *testing.T) {
 		assert.Contains(t, resultText(res), "limit must be greater than 0")
 		assert.Empty(t, fakeAPI.Requests())
 	})
+}
+
+// TestRunSavedQueryReportsPartialResults checks that a search the Search API
+// marks as non-exhaustive is reported as such, and that pages not read (the
+// limit stopped first) contribute nothing.
+func TestRunSavedQueryReportsPartialResults(t *testing.T) {
+	api := &savedQueryAPI{pages: 3, rowsPerPage: 2, partial: map[int]map[string]any{
+		1: {"reasons": []string{"batch_fetch_error"}, "batchFetchErrors": 1},
+		3: {"reasons": []string{"event_too_large"}, "eventsSkippedTooLarge": 9},
+	}}
+	fakeAPI.Handle(t, api.handler(t))
+
+	out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query", "limit": float64(3)})
+
+	require.Contains(t, out, "partial")
+	partial := out["partial"].(map[string]any)
+	assert.Equal(t, []any{"batch_fetch_error"}, partial["reasons"])
+	assert.Equal(t, float64(1), partial["batchFetchErrors"])
+	assert.NotContains(t, partial, "eventsSkippedTooLarge", "page 3 was never fetched")
+	assert.Equal(t, int32(2), api.pageGets.Load())
 }

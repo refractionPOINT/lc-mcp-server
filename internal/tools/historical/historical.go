@@ -206,7 +206,7 @@ func RegisterRunLCQLQuery() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("run_lcql_query",
-			mcp.WithDescription("Run a LimaCharlie Query Language (LCQL) query on the organization"),
+			mcp.WithDescription("Run a LimaCharlie Query Language (LCQL) query on the organization. A result with a 'partial' field is incomplete: the search could not read all of the data, and 'partial.reasons' says why."),
 			mcp.WithString("query",
 				mcp.Required(),
 				mcp.Description("The LCQL query to run")),
@@ -270,53 +270,12 @@ func RegisterRunLCQLQuery() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			// Collect results up to the limit
-			// Use reasonable initial capacity to avoid "makeslice: cap out of range" panic
-			// when limit is math.MaxInt (unlimited)
-			initialCap := 100
-			if limit != math.MaxInt && limit < 1000 {
-				initialCap = limit
-			}
-			results := make([]lc.Dict, 0, initialCap)
-			hasMore := false
-
-			for iter.HasMore() {
-				resp, err := iter.Next()
-				if err != nil {
-					return tools.ErrorResultf("failed to fetch query results: %v", err), nil
-				}
-
-				if resp == nil {
-					break
-				}
-
-				// Add results from this page
-				for _, result := range resp.Results {
-					if len(results) >= limit {
-						hasMore = true
-						break
-					}
-					results = append(results, result)
-				}
-
-				// Stop at the limit. Whether more rows exist is decided below:
-				// rows dropped from this page, or pages not fetched.
-				if len(results) >= limit {
-					break
-				}
+			rows, err := tools.CollectLCQLRows(iter, limit)
+			if err != nil {
+				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
 
-			// Check if there are more results available
-			if !hasMore && iter.HasMore() {
-				hasMore = true
-			}
-
-			response := map[string]interface{}{
-				"results":  results,
-				"has_more": hasMore,
-			}
-
-			return tools.SuccessResult(response), nil
+			return tools.SuccessResult(tools.LCQLRowsResult(rows, nil)), nil
 		},
 	})
 }
@@ -329,7 +288,7 @@ func RegisterRunLCQLQueryFree() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("run_lcql_query_free",
-			mcp.WithDescription("Run a LimaCharlie Query Language (LCQL) query limited to the last 30 days (free tier). Supports both relative timeframes (-24h, -720h) and absolute date ranges (2025-01-01 to 2025-01-15). Automatically adds '-720h' (30 days) timeframe if not specified. If a timeframe is provided, it must span <= 30 days. Note: LCQL uses hours (h) and minutes (m) for relative timeframes, not days."),
+			mcp.WithDescription("Run a LimaCharlie Query Language (LCQL) query limited to the last 30 days (free tier). Supports both relative timeframes (-24h, -720h) and absolute date ranges (2025-01-01 to 2025-01-15). Automatically adds '-720h' (30 days) timeframe if not specified. If a timeframe is provided, it must span <= 30 days. Note: LCQL uses hours (h) and minutes (m) for relative timeframes, not days. A result with a 'partial' field is incomplete: the search could not read all of the data, and 'partial.reasons' says why."),
 			mcp.WithString("query",
 				mcp.Required(),
 				mcp.Description("The LCQL query to run (without timeframe, or with timeframe <= 720h/30 days)")),
@@ -399,53 +358,12 @@ func RegisterRunLCQLQueryFree() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			// Collect results up to the limit
-			// Use reasonable initial capacity to avoid "makeslice: cap out of range" panic
-			// when limit is math.MaxInt (unlimited)
-			initialCap := 100
-			if limit != math.MaxInt && limit < 1000 {
-				initialCap = limit
-			}
-			results := make([]lc.Dict, 0, initialCap)
-			hasMore := false
-
-			for iter.HasMore() {
-				resp, err := iter.Next()
-				if err != nil {
-					return tools.ErrorResultf("failed to fetch query results: %v", err), nil
-				}
-
-				if resp == nil {
-					break
-				}
-
-				// Add results from this page
-				for _, result := range resp.Results {
-					if len(results) >= limit {
-						hasMore = true
-						break
-					}
-					results = append(results, result)
-				}
-
-				// Stop at the limit. Whether more rows exist is decided below:
-				// rows dropped from this page, or pages not fetched.
-				if len(results) >= limit {
-					break
-				}
+			rows, err := tools.CollectLCQLRows(iter, limit)
+			if err != nil {
+				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
 
-			// Check if there are more results available
-			if !hasMore && iter.HasMore() {
-				hasMore = true
-			}
-
-			response := map[string]interface{}{
-				"results":  results,
-				"has_more": hasMore,
-			}
-
-			return tools.SuccessResult(response), nil
+			return tools.SuccessResult(tools.LCQLRowsResult(rows, nil)), nil
 		},
 	})
 }

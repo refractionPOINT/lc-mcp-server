@@ -36,8 +36,10 @@ func TestMain(m *testing.M) {
 type lcqlSearchAPI struct {
 	pages       int
 	rowsPerPage int
-	pageGets    atomic.Int32
-	cancels     atomic.Int32
+	// partial, keyed by 1-based page number, is that page's "partial" block.
+	partial  map[int]map[string]any
+	pageGets atomic.Int32
+	cancels  atomic.Int32
 }
 
 func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
@@ -61,7 +63,11 @@ func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
 			if n < s.pages {
 				page["nextToken"] = fmt.Sprintf("t-%d", n+1)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"completed": true, "results": []any{page}})
+			poll := map[string]any{"completed": true, "results": []any{page}}
+			if p, ok := s.partial[n]; ok {
+				poll["partial"] = p
+			}
+			_ = json.NewEncoder(w).Encode(poll)
 		case r.Method == http.MethodDelete && p == "/v1/search/q-1":
 			s.cancels.Add(1)
 			_, _ = w.Write([]byte(`{}`))
@@ -145,6 +151,40 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				assert.Equal(t, false, out["has_more"])
 				assert.Equal(t, int32(3), api.pageGets.Load())
 				assert.Equal(t, int32(0), api.cancels.Load())
+			})
+		})
+	}
+}
+
+// TestLCQLToolsReportPartialResults checks that a search the Search API marks as
+// non-exhaustive is reported as such, with every page's reasons and counts, and
+// that a complete search carries no partial field.
+func TestLCQLToolsReportPartialResults(t *testing.T) {
+	for _, tool := range []string{"run_lcql_query", "run_lcql_query_free"} {
+		t.Run(tool, func(t *testing.T) {
+			t.Run("partial pages are merged into the result", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 3, rowsPerPage: 1, partial: map[int]map[string]any{
+					1: {"reasons": []string{"batch_fetch_error"}, "batchFetchErrors": 2},
+					3: {"reasons": []string{"batch_fetch_error", "event_too_large"}, "batchFetchErrors": 1, "eventsSkippedTooLarge": 4},
+				}}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *"})
+
+				require.Contains(t, out, "partial")
+				partial := out["partial"].(map[string]any)
+				assert.Equal(t, []any{"batch_fetch_error", "event_too_large"}, partial["reasons"])
+				assert.Equal(t, float64(3), partial["batchFetchErrors"])
+				assert.Equal(t, float64(4), partial["eventsSkippedTooLarge"])
+			})
+
+			t.Run("a complete search has no partial field", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 2, rowsPerPage: 1}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *"})
+
+				assert.NotContains(t, out, "partial")
 			})
 		})
 	}

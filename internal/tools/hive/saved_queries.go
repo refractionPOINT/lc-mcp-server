@@ -239,7 +239,7 @@ func RegisterRunSavedQuery() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("run_saved_query",
-			mcp.WithDescription("Execute a saved query"),
+			mcp.WithDescription("Execute a saved query. A result with a 'partial' field is incomplete: the search could not read all of the data, and 'partial.reasons' says why."),
 			mcp.WithString("query_name",
 				mcp.Required(),
 				mcp.Description("Name of the saved query to run")),
@@ -297,32 +297,15 @@ func RegisterRunSavedQuery() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			events := make([]interface{}, 0)
-			truncated := false
-			for iter.HasMore() && len(events) < limit {
-				resp, err := iter.Next()
-				if err != nil {
-					return tools.ErrorResultf("failed to execute query: %v", err), nil
-				}
-				if resp == nil {
-					break
-				}
-				for _, evt := range resp.Results {
-					if len(events) >= limit {
-						truncated = true
-						break
-					}
-					events = append(events, evt)
-				}
+			rows, err := tools.CollectLCQLRows(iter, limit)
+			if err != nil {
+				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}
-			hasMore := truncated || iter.HasMore()
 
-			return tools.SuccessResult(map[string]interface{}{
-				"results":   events,
-				"count":     len(events),
-				"has_more":  hasMore,
+			return tools.SuccessResult(tools.LCQLRowsResult(rows, map[string]interface{}{
+				"count":     len(rows.Rows),
 				"query_str": queryStr,
-			}), nil
+			})), nil
 		},
 	})
 }
