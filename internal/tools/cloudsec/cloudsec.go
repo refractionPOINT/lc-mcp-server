@@ -180,6 +180,7 @@ func findingSelectorParams(paging bool) []mcp.ToolOption {
 		mcp.WithArray("image_urn", mcp.WithStringItems(), mcp.Description("Exact container-image subject URNs. Repeatable.")),
 		mcp.WithArray("fix_state", mcp.WithStringItems(), mcp.Description("Vulnerability fix availability; unknown means not established, never no_fix. Repeatable; use live facets for vocabulary.")),
 		mcp.WithArray("exploit_band", mcp.WithStringItems(), mcp.Description("Exploit signal band; none means no recorded exploit signal. Repeatable; use live facets for vocabulary.")),
+		mcp.WithArray("resource_type", mcp.WithStringItems(), mcp.Description("Resource type of the finding's subject, as the urn type token: compute_instance, container_image, data_store, kube_cluster, kube_workload, identity, project, network, dns_zone, endpoint, ...; plus repository (source-repo findings) and none (no type). Open vocabulary: use the 'resource_type' facet of cloudsec_get_finding_facets for the live values. Repeatable (OR within the key, AND across keys).")),
 		mcp.WithArray("grain", mcp.WithStringItems(), mcp.Description("package, cve, other. Omission leads with package grain and excludes duplicate per-CVE rollups. Select cve to see all CVEs, or all three for the full union.")),
 		mcp.WithString("cause", mcp.Description("Exact cause key to filter findings sharing a remediation.")),
 		mcp.WithArray("repo", mcp.WithStringItems(),

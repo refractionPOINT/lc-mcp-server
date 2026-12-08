@@ -195,12 +195,13 @@ func TestResumableCSVContract(t *testing.T) {
 
 func TestNewFindingSelectorsAndCSVRecordBoundaries(t *testing.T) {
 	q := map[string]interface{}{}
-	args := map[string]interface{}{"sla": []interface{}{"due_soon", "breached"}, "image_urn": []interface{}{"lcrn:image"}, "grain": []interface{}{"cve"}, "fix_state": []interface{}{"unknown"}, "exploit_band": []interface{}{"none"}, "cause": "cause:key", "sort": "due_at"}
+	args := map[string]interface{}{"sla": []interface{}{"due_soon", "breached"}, "image_urn": []interface{}{"lcrn:image"}, "grain": []interface{}{"cve"}, "fix_state": []interface{}{"unknown"}, "exploit_band": []interface{}{"none"}, "resource_type": []interface{}{"compute_instance", "none"}, "cause": "cause:key", "sort": "due_at"}
 	require.Nil(t, addFindingSelector(q, args, false))
 	assert.Equal(t, []string{"due_soon", "breached"}, q["sla"])
+	assert.Equal(t, []string{"compute_instance", "none"}, q["resource_type"])
 	assert.Equal(t, "cause:key", q["cause"])
 	assert.Equal(t, "due_at", q["sort"])
-	for _, key := range []string{"sla", "image_urn", "grain", "fix_state", "exploit_band"} {
+	for _, key := range []string{"sla", "image_urn", "grain", "fix_state", "exploit_band", "resource_type"} {
 		for _, invalid := range []interface{}{nil, true, float64(42), map[string]interface{}{}, []interface{}{}} {
 			require.NotNil(t, addFindingSelector(map[string]interface{}{}, map[string]interface{}{key: []interface{}{"valid", invalid}}, false), "%s must refuse %T", key, invalid)
 		}
