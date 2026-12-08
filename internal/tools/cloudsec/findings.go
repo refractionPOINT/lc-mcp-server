@@ -35,7 +35,8 @@ func registerFindings() {
 			"The 'owner' facet keys the unassigned bucket under the empty string and is capped at the top 50 owners; 'owner_truncated' reports whether any were dropped. " +
 			"The 'repo' facet counts the AppSec code lane's repositories by their '<owner>/<name>' key; it OMITS every finding with no repository (there is no empty bucket, so its counts do not sum to the total), " +
 			"is capped at the top 200 by count with any actively-filtered repository pinned into it, and 'repo_truncated' reports whether any were dropped. " +
-			"It is the way to discover the repository keys the 'repo' filter takes without paging the worklist.",
+			"It is the way to discover the repository keys the 'repo' filter takes without paging the worklist. " +
+			"The 'resource_type' facet counts findings by the subject's resource type (the values the 'resource_type' filter takes; 'repository' for source-repo findings, 'none' for no type).",
 		readOnly: true,
 		params: append(findingSelectorParams(false),
 			mcp.WithArray("owner_pin", mcp.WithStringItems(),

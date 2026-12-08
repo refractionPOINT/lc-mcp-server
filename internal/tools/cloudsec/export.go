@@ -139,7 +139,7 @@ func handleExportCSV(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 			return tools.ErrorResult("cursor requires max_rows; an unbounded export cannot resume"), nil
 		}
 	}
-	for _, key := range []string{"sla", "image_urn", "fix_state", "exploit_band", "grain", "cause"} {
+	for _, key := range []string{"sla", "image_urn", "fix_state", "exploit_band", "grain", "resource_type", "cause"} {
 		if _, present := args[key]; present && dataset != "findings" {
 			return tools.ErrorResultf("%s applies only to dataset=findings", key), nil
 		}

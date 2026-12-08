@@ -246,7 +246,7 @@ func addFindingSelector(dst lc.Dict, args map[string]interface{}, paging bool) *
 	if errResult := addIaCSelectors(dst, args, true); errResult != nil {
 		return errResult
 	}
-	for _, key := range []string{"sla", "image_urn", "fix_state", "exploit_band", "grain"} {
+	for _, key := range []string{"sla", "image_urn", "fix_state", "exploit_band", "grain", "resource_type"} {
 		if raw, present := args[key]; present {
 			values, ok := argStrings(args, key)
 			if !ok || len(values) == 0 || len(values) > 100 {
@@ -261,7 +261,7 @@ func addFindingSelector(dst lc.Dict, args map[string]interface{}, paging bool) *
 			}
 		}
 	}
-	addStrings(dst, args, "severity", "finding_class", "status", "account", "owner", "sla", "image_urn", "fix_state", "exploit_band", "grain")
+	addStrings(dst, args, "severity", "finding_class", "status", "account", "owner", "sla", "image_urn", "fix_state", "exploit_band", "grain", "resource_type")
 	// `repo` is validated and case-folded rather than forwarded raw, so it is the one
 	// selector here that can refuse the call. The error travels up through every caller
 	// — the list, the facets, the causes rollup and the CSV export — because they are
