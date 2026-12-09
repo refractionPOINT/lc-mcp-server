@@ -111,6 +111,28 @@ func TestHistoricDetectionsBounds(t *testing.T) {
 		assert.Equal(t, int32(tools.MaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
 	})
 
+	t.Run("a limit reached inside the last page is not cut", func(t *testing.T) {
+		api := &detectionsAPI{pages: 2, perPage: 3}
+		fakeAPI.Handle(t, api.handler(t))
+
+		out := callDetections(t, map[string]interface{}{"limit": float64(5)})
+
+		assert.Equal(t, float64(5), out["count"])
+		assert.NotContains(t, out, "has_more")
+		assert.NotContains(t, out, "truncated_reason")
+		assert.Equal(t, int32(2), api.pageGets.Load())
+	})
+
+	t.Run("a limit too large for an int is a huge limit, not no limit", func(t *testing.T) {
+		api := &detectionsAPI{pages: 15, perPage: 100}
+		fakeAPI.Handle(t, api.handler(t))
+
+		out := callDetections(t, map[string]interface{}{"limit": float64(1e19)})
+
+		assert.Equal(t, float64(1500), out["count"])
+		assert.NotContains(t, out, "truncated_reason")
+	})
+
 	t.Run("a small explicit limit behaves as before", func(t *testing.T) {
 		api := &detectionsAPI{pages: 5, perPage: 3}
 		fakeAPI.Handle(t, api.handler(t))

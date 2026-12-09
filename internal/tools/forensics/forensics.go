@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -569,6 +570,22 @@ func RegisterGetRegistryKeys() {
 	})
 }
 
+// stopHistoricEvents returns a function that stops the SDK's historic events
+// pager behind events, once however often it is called. Closing alone is not
+// enough when the caller leaves before the pager is done: the pager may be
+// between pages, and it reports a failed page with a send that does not watch
+// for the close, which would block it forever with nobody reading. So the
+// stop also drains events until the pager closes it.
+func stopHistoricEvents(closeFunc func(), events <-chan lc.IteratedEvent) func() {
+	return sync.OnceFunc(func() {
+		closeFunc()
+		go func() {
+			for range events {
+			}
+		}()
+	})
+}
+
 // RegisterGetHistoricEvents registers the get_historic_events tool
 func RegisterGetHistoricEvents() {
 	tools.RegisterTool(&tools.ToolRegistration{
@@ -633,14 +650,14 @@ func RegisterGetHistoricEvents() {
 			if err != nil {
 				return tools.ErrorResultf("failed to get historic events: %v", err), nil
 			}
-			defer closeFunc()
+			stop := stopHistoricEvents(closeFunc, eventChan)
+			defer stop()
 
 			// The SDK reports a mid-iteration page failure by pushing an
 			// IteratedEvent carrying only an Error and then stopping, so the
 			// events collected so far are a partial result, not a complete one.
-			// Events stop at the result size cap whatever the limit; leaving
-			// the loop early is safe, as the deferred closeFunc stops the SDK's
-			// pager.
+			// Events stop at the result size cap whatever the limit; the pager
+			// is stopped there at once (see stopHistoricEvents).
 			events := tools.NewBoundedRows(tools.MaxResultBytes, 64)
 			fetchErr := ""
 			capped := false
@@ -655,6 +672,7 @@ func RegisterGetHistoricEvents() {
 				}
 				if !kept {
 					capped = true
+					stop()
 					break
 				}
 			}

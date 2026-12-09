@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
@@ -145,4 +147,45 @@ func TestHistoricEventsResultSizeCap(t *testing.T) {
 		assert.NotContains(t, out, "truncated_reason")
 		assert.NotContains(t, out, "has_more")
 	})
+}
+
+// TestStopHistoricEventsReleasesThePager checks that stopping the pager early
+// lets it finish even when it then reports a failed page, which the SDK sends
+// without watching for the close. Before the drain, that send blocked the
+// pager goroutine forever.
+func TestStopHistoricEventsReleasesThePager(t *testing.T) {
+	events := make(chan lc.IteratedEvent)
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	go func() { // what the SDK pager does when the next page fails after a close
+		defer close(exited)
+		defer close(events)
+		<-done
+		events <- lc.IteratedEvent{Error: "page failed"}
+	}()
+
+	stop := stopHistoricEvents(func() { close(done) }, events)
+	stop()
+	stop() // a second stop is a no-op, not a double close
+
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pager is still blocked after the stop")
+	}
+}
+
+func TestHistoricEventsCapOnAPagesLastEvent(t *testing.T) {
+	// 41 events of about 100 KB fit under the cap, so the 42nd, the last of
+	// page 1, is the one refused; page 2 fails if the pager goes on to it.
+	perPage := tools.MaxResultBytes/100_000 + 1
+	api := &eventsAPI{pages: 3, perPage: perPage, padBytes: 100_000, failAt: 2}
+	fakeAPI.Handle(t, api.handler(t))
+
+	out := callHistoricEvents(t, map[string]interface{}{"limit": float64(1e9)})
+
+	assert.Equal(t, float64(perPage-1), out["count"])
+	assert.Equal(t, tools.TruncatedMaxResultBytes, out["truncated_reason"])
+	assert.NotContains(t, out, "truncated", "the cap came first; a later page's failure is not this result's")
+	assert.NotContains(t, out, "error")
 }

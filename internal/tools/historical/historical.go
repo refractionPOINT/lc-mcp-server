@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"strings"
@@ -573,12 +574,15 @@ func RegisterGetHistoricDetections() {
 			// limit that is not positive asks for no limit, so the default row
 			// limit applies here instead.
 			limit := 0
+			rowLimit := tools.LCQLLimit{Rows: tools.DefaultRowLimit, Default: true}
 			if limitFloat, ok := args["limit"].(float64); ok {
 				limit = int(limitFloat)
-			}
-			rowLimit := tools.LCQLLimit{Rows: tools.DefaultRowLimit, Default: true}
-			if limit > 0 {
-				rowLimit = tools.LCQLLimit{Rows: limit}
+				switch {
+				case limitFloat >= math.MaxInt: // int() would overflow
+					rowLimit = tools.LCQLLimit{Rows: math.MaxInt}
+				case limitFloat >= 1:
+					rowLimit = tools.LCQLLimit{Rows: int(limitFloat)}
+				}
 			}
 
 			// Create the request
