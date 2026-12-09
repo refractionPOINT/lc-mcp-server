@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/url"
 	"regexp"
 	"strings"
@@ -211,7 +210,7 @@ func RegisterRunLCQLQuery() {
 				mcp.Required(),
 				mcp.Description("The LCQL query to run")),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of results to return, must be greater than 0 (unlimited if not specified)")),
+				mcp.Description(tools.LCQLLimitDescription)),
 			mcp.WithString("stream",
 				mcp.Description("Stream to query: 'event', 'detect', or 'audit' (default: 'event')")),
 			mcp.WithReadOnlyHintAnnotation(true),
@@ -223,13 +222,10 @@ func RegisterRunLCQLQuery() {
 				return tools.ErrorResult("query parameter is required"), nil
 			}
 
-			// Extract limit (unlimited if not specified)
-			limit := math.MaxInt
-			if limitFloat, ok := args["limit"].(float64); ok {
-				limit = int(limitFloat)
-				if limit <= 0 {
-					return tools.ErrorResultf("limit must be greater than 0 (got %d); omit it for no limit", limit), nil
-				}
+			// Extract limit (a default row limit applies if not specified)
+			limit, errRes := tools.LCQLLimitArg(args)
+			if errRes != nil {
+				return errRes, nil
 			}
 
 			// Extract stream (default "event")
@@ -263,14 +259,14 @@ func RegisterRunLCQLQuery() {
 
 			// Get query iterator. The tool's context bounds every page fetch, and
 			// Close cancels the search server-side when the loop below stops before
-			// the last page (limit reached, or an error).
+			// the last page (a limit reached, or an error).
 			iter, err := org.QueryAllWithContext(ctx, queryReq)
 			if err != nil {
 				return tools.ErrorResultf("failed to create query iterator: %v", err), nil
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit)
+			rows, err := tools.CollectLCQLRows(iter, limit, tools.LCQLMaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
@@ -293,7 +289,7 @@ func RegisterRunLCQLQueryFree() {
 				mcp.Required(),
 				mcp.Description("The LCQL query to run (without timeframe, or with timeframe <= 720h/30 days)")),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of results to return, must be greater than 0 (unlimited if not specified)")),
+				mcp.Description(tools.LCQLLimitDescription)),
 			mcp.WithString("stream",
 				mcp.Description("Stream to query: 'event', 'detect', or 'audit' (default: 'event')")),
 			mcp.WithReadOnlyHintAnnotation(true),
@@ -311,13 +307,10 @@ func RegisterRunLCQLQueryFree() {
 				return tools.ErrorResult(err.Error()), nil
 			}
 
-			// Extract limit (unlimited if not specified)
-			limit := math.MaxInt
-			if limitFloat, ok := args["limit"].(float64); ok {
-				limit = int(limitFloat)
-				if limit <= 0 {
-					return tools.ErrorResultf("limit must be greater than 0 (got %d); omit it for no limit", limit), nil
-				}
+			// Extract limit (a default row limit applies if not specified)
+			limit, errRes := tools.LCQLLimitArg(args)
+			if errRes != nil {
+				return errRes, nil
 			}
 
 			// Extract stream (default "event")
@@ -351,14 +344,14 @@ func RegisterRunLCQLQueryFree() {
 
 			// Get query iterator. The tool's context bounds every page fetch, and
 			// Close cancels the search server-side when the loop below stops before
-			// the last page (limit reached, or an error).
+			// the last page (a limit reached, or an error).
 			iter, err := org.QueryAllWithContext(ctx, queryReq)
 			if err != nil {
 				return tools.ErrorResultf("failed to create query iterator: %v", err), nil
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit)
+			rows, err := tools.CollectLCQLRows(iter, limit, tools.LCQLMaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}

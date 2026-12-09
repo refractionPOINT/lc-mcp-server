@@ -36,6 +36,8 @@ func TestMain(m *testing.M) {
 type lcqlSearchAPI struct {
 	pages       int
 	rowsPerPage int
+	// padBytes, when set, pads each row with that many bytes.
+	padBytes int
 	// partial, keyed by 1-based page number, is that page's "partial" block.
 	partial  map[int]map[string]any
 	pageGets atomic.Int32
@@ -57,7 +59,11 @@ func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
 			n := int(s.pageGets.Add(1))
 			rows := make([]map[string]any, 0, s.rowsPerPage)
 			for i := 0; i < s.rowsPerPage; i++ {
-				rows = append(rows, map[string]any{"data": map[string]any{"page": n, "i": i}})
+				data := map[string]any{"page": n, "i": i}
+				if s.padBytes > 0 {
+					data["pad"] = strings.Repeat("x", s.padBytes)
+				}
+				rows = append(rows, map[string]any{"data": data})
 			}
 			page := map[string]any{"type": "events", "rows": rows}
 			if n < s.pages {
@@ -116,6 +122,8 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				assert.Equal(t, true, out["has_more"])
 				assert.Equal(t, int32(2), api.pageGets.Load(), "pages past the limit are not fetched")
 				assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
+				assert.NotContains(t, out, "truncated", "the caller's own limit is not a truncation")
+				assert.NotContains(t, out, "note")
 			})
 
 			t.Run("limit met at a page boundary with more pages left", func(t *testing.T) {
@@ -141,6 +149,35 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				assert.Equal(t, int32(0), api.cancels.Load(), "a finished search is not cancelled")
 			})
 
+			t.Run("no limit over many pages stops at the default row limit and says so", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 40, rowsPerPage: 100}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *"})
+
+				assert.Len(t, out["results"], tools.LCQLDefaultRowLimit)
+				assert.Equal(t, true, out["has_more"])
+				assert.Equal(t, tools.LCQLTruncatedRowLimit, out["truncated"])
+				assert.Contains(t, out["note"], "no limit was given")
+				assert.Equal(t, int32(tools.LCQLDefaultRowLimit/100), api.pageGets.Load(), "pages past the default limit are not fetched")
+				assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
+			})
+
+			t.Run("a huge limit stops at the result size cap and says so", func(t *testing.T) {
+				api := &lcqlSearchAPI{pages: 40, rowsPerPage: 10, padBytes: 100_000}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *", "limit": float64(1e9)})
+
+				results := out["results"].([]any)
+				assert.Equal(t, tools.LCQLMaxResultBytes/100_000, len(results), "rows stop at the one that would cross the cap")
+				assert.Equal(t, true, out["has_more"])
+				assert.Equal(t, tools.LCQLTruncatedByteLimit, out["truncated"])
+				assert.Contains(t, out["note"], "result size cap")
+				assert.Equal(t, int32(tools.LCQLMaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
+				assert.Equal(t, int32(1), api.cancels.Load())
+			})
+
 			t.Run("no limit reads every page and cancels nothing", func(t *testing.T) {
 				api := &lcqlSearchAPI{pages: 3, rowsPerPage: 2}
 				fakeAPI.Handle(t, api.handler(t))
@@ -151,6 +188,7 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				assert.Equal(t, false, out["has_more"])
 				assert.Equal(t, int32(3), api.pageGets.Load())
 				assert.Equal(t, int32(0), api.cancels.Load())
+				assert.NotContains(t, out, "truncated")
 			})
 		})
 	}
