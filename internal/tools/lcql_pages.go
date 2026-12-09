@@ -1,8 +1,51 @@
 package tools
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
+
+	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 )
+
+// LCQLDefaultRowLimit is how many rows an LCQL tool returns when the caller
+// gives no limit.
+const LCQLDefaultRowLimit = DefaultRowLimit
+
+// lcqlNarrow is how a caller asks an LCQL tool a smaller question.
+const lcqlNarrow = "narrow the time range or filter, select fewer fields, or aggregate (for example COUNT ... GROUP BY)"
+
+// LCQLLimitDescription documents the limit argument of the LCQL tools.
+var LCQLLimitDescription = fmt.Sprintf("Maximum number of results to return, must be greater than 0. "+
+	"Defaults to %d when omitted. Results are also cut at %d MiB of row data whatever the limit; "+
+	"a cut result has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest.",
+	LCQLDefaultRowLimit, MaxResultBytes>>20)
+
+// LCQLLimit is the row limit an LCQL tool collects up to.
+type LCQLLimit struct {
+	// Rows is the most rows to return; positive.
+	Rows int
+	// Default is true when the caller gave no limit and Rows is
+	// LCQLDefaultRowLimit.
+	Default bool
+}
+
+// LCQLLimitArg reads the optional "limit" argument of an LCQL tool. It returns
+// an error result for a limit that is not positive.
+func LCQLLimitArg(args map[string]interface{}) (LCQLLimit, *mcp.CallToolResult) {
+	f, ok := args["limit"].(float64)
+	if !ok {
+		return LCQLLimit{Rows: LCQLDefaultRowLimit, Default: true}, nil
+	}
+	if !(f >= 1) { // also refuses NaN
+		return LCQLLimit{}, ErrorResultf("limit must be greater than 0 (got %v); omit it for the default of %d", f, LCQLDefaultRowLimit)
+	}
+	if f >= math.MaxInt {
+		return LCQLLimit{Rows: math.MaxInt}, nil
+	}
+	return LCQLLimit{Rows: int(f)}, nil
+}
 
 // LCQLPageIterator is the part of *lc.QueryIterator that CollectLCQLRows reads.
 type LCQLPageIterator interface {
@@ -12,11 +55,18 @@ type LCQLPageIterator interface {
 
 // LCQLRows is what CollectLCQLRows read from an LCQL query.
 type LCQLRows struct {
-	// Rows are the result rows in page order, at most the limit.
-	Rows []lc.Dict
+	// Rows are the result rows in page order, at most the limit, each already
+	// encoded as JSON (see BoundedRows).
+	Rows []json.RawMessage
+	// Bytes is the total encoded size of Rows.
+	Bytes int
 	// HasMore is true when rows exist past the ones returned: rows dropped from
 	// the last page read, or pages not fetched.
 	HasMore bool
+	// Truncated is why rows were left out other than the caller's own limit:
+	// TruncatedDefaultRowLimit, TruncatedMaxResultBytes, or "" when they were
+	// not.
+	Truncated string
 	// Partial is set when any page read was known to be non-exhaustive (batch
 	// fetch errors, oversized events, batches abandoned as too slow). Its
 	// reasons are the union over those pages and its counts their sum. A tool
@@ -25,17 +75,18 @@ type LCQLRows struct {
 	Partial *lc.SearchPartialInfo
 }
 
-// CollectLCQLRows reads pages from iter until it has limit rows or the query has
-// no more pages. It fetches no page past the one that reaches the limit, so a
-// caller that stops here should Close the iterator to cancel the search.
-//
-// limit must be positive; pass math.MaxInt for no limit.
-func CollectLCQLRows(iter LCQLPageIterator, limit int) (LCQLRows, error) {
-	out := LCQLRows{Rows: make([]lc.Dict, 0, min(limit, 100))}
-	truncated := false
-	for iter.HasMore() && len(out.Rows) < limit {
+// CollectLCQLRows reads pages from iter until it has limit.Rows rows, the rows
+// reach maxBytes encoded, or the query has no more pages. It fetches no page
+// past the one that reaches a bound, so a caller that stops here should Close
+// the iterator to cancel the search. The first row is always kept.
+func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
+	rows := NewBoundedRows(maxBytes, limit.Rows)
+	var out LCQLRows
+	stopped := ""
+	for stopped == "" && iter.HasMore() {
 		resp, err := iter.Next()
 		if err != nil {
+			out.Rows, out.Bytes = rows.Rows, rows.Bytes
 			return out, err
 		}
 		if resp == nil {
@@ -43,14 +94,33 @@ func CollectLCQLRows(iter LCQLPageIterator, limit int) (LCQLRows, error) {
 		}
 		out.Partial = mergeLCQLPartial(out.Partial, resp.Partial)
 		for _, row := range resp.Results {
-			if len(out.Rows) >= limit {
-				truncated = true
+			if rows.Len() >= limit.Rows {
+				stopped = "limit"
 				break
 			}
-			out.Rows = append(out.Rows, row)
+			kept, err := rows.Add(row)
+			if err != nil {
+				out.Rows, out.Bytes = rows.Rows, rows.Bytes
+				return out, err
+			}
+			if !kept {
+				stopped = TruncatedMaxResultBytes
+				break
+			}
+		}
+		if stopped == "" && rows.Len() >= limit.Rows && iter.HasMore() {
+			// The limit landed on this page's last row; more pages exist.
+			stopped = "limit"
 		}
 	}
-	out.HasMore = truncated || iter.HasMore()
+	out.Rows, out.Bytes = rows.Rows, rows.Bytes
+	out.HasMore = stopped != "" || iter.HasMore()
+	switch {
+	case stopped == TruncatedMaxResultBytes:
+		out.Truncated = TruncatedMaxResultBytes
+	case stopped == "limit" && limit.Default:
+		out.Truncated = TruncatedDefaultRowLimit
+	}
 	return out, nil
 }
 
@@ -84,8 +154,9 @@ func mergeLCQLPartial(into, page *lc.SearchPartialInfo) *lc.SearchPartialInfo {
 }
 
 // LCQLRowsResult is the tool result for rows read by CollectLCQLRows: "results"
-// and "has_more", plus "partial" when the search was non-exhaustive. extra adds
-// tool-specific fields.
+// and "has_more", plus "partial" when the search was non-exhaustive, and
+// "truncated_reason" with a "note" when a bound other than the caller's limit
+// cut the rows short. extra adds tool-specific fields.
 func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{
 		"results":  r.Rows,
@@ -94,6 +165,7 @@ func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interfa
 	if r.Partial != nil {
 		out["partial"] = r.Partial
 	}
+	SetTruncation(out, r.Truncated, len(r.Rows), lcqlNarrow)
 	for k, v := range extra {
 		out[k] = v
 	}

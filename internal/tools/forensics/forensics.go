@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -569,6 +570,22 @@ func RegisterGetRegistryKeys() {
 	})
 }
 
+// stopHistoricEvents returns a function that stops the SDK's historic events
+// pager behind events, once however often it is called. Closing alone is not
+// enough when the caller leaves before the pager is done: the pager may be
+// between pages, and it reports a failed page with a send that does not watch
+// for the close, which would block it forever with nobody reading. So the
+// stop also drains events until the pager closes it.
+func stopHistoricEvents(closeFunc func(), events <-chan lc.IteratedEvent) func() {
+	return sync.OnceFunc(func() {
+		closeFunc()
+		go func() {
+			for range events {
+			}
+		}()
+	})
+}
+
 // RegisterGetHistoricEvents registers the get_historic_events tool
 func RegisterGetHistoricEvents() {
 	tools.RegisterTool(&tools.ToolRegistration{
@@ -577,7 +594,7 @@ func RegisterGetHistoricEvents() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_events",
-			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; if pagination fails partway through it also returns truncated=true and error, and the events are a partial result."),
+			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; if pagination fails partway through it also returns truncated=true and error, and the events are a partial result. Events are also cut at the result size cap whatever the limit: such a result has has_more true, truncated_reason 'max_result_bytes' and a 'note' saying how to get the rest."),
 			mcp.WithString("sid",
 				mcp.Required(),
 				mcp.Description("Sensor ID (UUID)")),
@@ -588,7 +605,7 @@ func RegisterGetHistoricEvents() {
 				mcp.Required(),
 				mcp.Description("End timestamp in Unix epoch SECONDS (not milliseconds - millisecond values are rejected)")),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of events to return (default: 1000)")),
+				mcp.Description(fmt.Sprintf("Maximum number of events to return (default: 1000). Results are also cut at %d MiB of event data whatever the limit.", tools.MaxResultBytes>>20))),
 			mcp.WithString("event_type",
 				mcp.Description("Filter by event type")),
 			mcp.WithReadOnlyHintAnnotation(true),
@@ -633,24 +650,42 @@ func RegisterGetHistoricEvents() {
 			if err != nil {
 				return tools.ErrorResultf("failed to get historic events: %v", err), nil
 			}
-			defer closeFunc()
+			stop := stopHistoricEvents(closeFunc, eventChan)
+			defer stop()
 
 			// The SDK reports a mid-iteration page failure by pushing an
 			// IteratedEvent carrying only an Error and then stopping, so the
 			// events collected so far are a partial result, not a complete one.
-			events := make([]lc.Dict, 0, 64)
+			// Events stop at the result size cap whatever the limit; the pager
+			// is stopped there at once (see stopHistoricEvents).
+			events := tools.NewBoundedRows(tools.MaxResultBytes, 64)
 			fetchErr := ""
+			capped := false
 			for event := range eventChan {
 				if event.Error != "" {
 					fetchErr = event.Error
 					break
 				}
-				events = append(events, event.Data)
+				kept, err := events.Add(event.Data)
+				if err != nil {
+					return tools.ErrorResultf("failed to get historic events: %v", err), nil
+				}
+				if !kept {
+					capped = true
+					stop()
+					break
+				}
 			}
 
 			result := map[string]interface{}{
-				"events": events,
-				"count":  len(events),
+				"events": events.Rows,
+				"count":  events.Len(),
+			}
+			if capped {
+				// A deliberate cut, not a failure: the events returned are
+				// complete up to here, so "truncated" (a failed page) stays
+				// unset.
+				tools.SetTruncation(result, tools.TruncatedMaxResultBytes, events.Len(), "narrow the time range or filter by event_type")
 			}
 			if fetchErr != "" {
 				// Partial result: the events above are valid, the pagination

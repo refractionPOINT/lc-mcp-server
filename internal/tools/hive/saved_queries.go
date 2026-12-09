@@ -3,7 +3,6 @@ package hive
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -244,7 +243,7 @@ func RegisterRunSavedQuery() {
 				mcp.Required(),
 				mcp.Description("Name of the saved query to run")),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of results to return (unlimited if not specified)")),
+				mcp.Description(tools.LCQLLimitDescription)),
 			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -253,12 +252,9 @@ func RegisterRunSavedQuery() {
 				return tools.ErrorResult("query_name parameter is required"), nil
 			}
 
-			limit := math.MaxInt
-			if limitParam, ok := args["limit"].(float64); ok {
-				limit = int(limitParam)
-				if limit <= 0 {
-					return tools.ErrorResultf("limit must be greater than 0 (got %d); omit it for no limit", limit), nil
-				}
+			limit, errRes := tools.LCQLLimitArg(args)
+			if errRes != nil {
+				return errRes, nil
 			}
 
 			org, err := getOrganization(ctx)
@@ -297,7 +293,7 @@ func RegisterRunSavedQuery() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit)
+			rows, err := tools.CollectLCQLRows(iter, limit, tools.MaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}
