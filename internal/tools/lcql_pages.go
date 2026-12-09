@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -11,33 +10,17 @@ import (
 )
 
 // LCQLDefaultRowLimit is how many rows an LCQL tool returns when the caller
-// gives no limit. Without it a broad query read every page into memory: one
-// such call took a 4 GiB server instance down, and every other call on it.
-// Interactive results are rarely more than a few KB, and aggregations return
-// few rows, so this leaves them untouched while bounding the rest.
-const LCQLDefaultRowLimit = 1000
+// gives no limit.
+const LCQLDefaultRowLimit = DefaultRowLimit
 
-// LCQLMaxResultBytes caps the encoded size of the rows one LCQL tool call
-// returns, whatever limit the caller gave. 4 MiB is about a million tokens,
-// more than any model can read in one tool result, and keeps one instance's
-// concurrent calls far from its memory limit.
-const LCQLMaxResultBytes = 4 << 20
-
-// Reasons an LCQL tool stopped short of the rows the query matched, other than
-// the caller's own limit.
-const (
-	// LCQLTruncatedRowLimit: the caller gave no limit and the default row
-	// limit was reached.
-	LCQLTruncatedRowLimit = "default_row_limit"
-	// LCQLTruncatedByteLimit: the rows reached LCQLMaxResultBytes.
-	LCQLTruncatedByteLimit = "max_result_bytes"
-)
+// lcqlNarrow is how a caller asks an LCQL tool a smaller question.
+const lcqlNarrow = "narrow the time range or filter, select fewer fields, or aggregate (for example COUNT ... GROUP BY)"
 
 // LCQLLimitDescription documents the limit argument of the LCQL tools.
 var LCQLLimitDescription = fmt.Sprintf("Maximum number of results to return, must be greater than 0. "+
 	"Defaults to %d when omitted. Results are also cut at %d MiB of row data whatever the limit; "+
-	"a cut result has has_more true, a 'truncated' reason and a 'note' saying how to get the rest.",
-	LCQLDefaultRowLimit, LCQLMaxResultBytes>>20)
+	"a cut result has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest.",
+	LCQLDefaultRowLimit, MaxResultBytes>>20)
 
 // LCQLLimit is the row limit an LCQL tool collects up to.
 type LCQLLimit struct {
@@ -73,8 +56,7 @@ type LCQLPageIterator interface {
 // LCQLRows is what CollectLCQLRows read from an LCQL query.
 type LCQLRows struct {
 	// Rows are the result rows in page order, at most the limit, each already
-	// encoded as JSON. Holding the encoding rather than the decoded maps keeps
-	// a call's memory close to the size of its answer.
+	// encoded as JSON (see BoundedRows).
 	Rows []json.RawMessage
 	// Bytes is the total encoded size of Rows.
 	Bytes int
@@ -82,7 +64,8 @@ type LCQLRows struct {
 	// the last page read, or pages not fetched.
 	HasMore bool
 	// Truncated is why rows were left out other than the caller's own limit:
-	// LCQLTruncatedRowLimit, LCQLTruncatedByteLimit, or "" when they were not.
+	// TruncatedDefaultRowLimit, TruncatedMaxResultBytes, or "" when they were
+	// not.
 	Truncated string
 	// Partial is set when any page read was known to be non-exhaustive (batch
 	// fetch errors, oversized events, batches abandoned as too slow). Its
@@ -95,18 +78,15 @@ type LCQLRows struct {
 // CollectLCQLRows reads pages from iter until it has limit.Rows rows, the rows
 // reach maxBytes encoded, or the query has no more pages. It fetches no page
 // past the one that reaches a bound, so a caller that stops here should Close
-// the iterator to cancel the search. The first row is always kept, so a single
-// row larger than maxBytes is returned rather than an empty answer that says
-// there is more.
+// the iterator to cancel the search. The first row is always kept.
 func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
-	out := LCQLRows{Rows: make([]json.RawMessage, 0, min(limit.Rows, 100))}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false) // as ToJSON, so the answer reads the same
+	rows := NewBoundedRows(maxBytes, limit.Rows)
+	var out LCQLRows
 	stopped := ""
 	for stopped == "" && iter.HasMore() {
 		resp, err := iter.Next()
 		if err != nil {
+			out.Rows, out.Bytes = rows.Rows, rows.Bytes
 			return out, err
 		}
 		if resp == nil {
@@ -114,33 +94,32 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 		}
 		out.Partial = mergeLCQLPartial(out.Partial, resp.Partial)
 		for _, row := range resp.Results {
-			if len(out.Rows) >= limit.Rows {
+			if rows.Len() >= limit.Rows {
 				stopped = "limit"
 				break
 			}
-			buf.Reset()
-			if err := enc.Encode(row); err != nil {
-				return out, fmt.Errorf("failed to encode result row: %w", err)
+			kept, err := rows.Add(row)
+			if err != nil {
+				out.Rows, out.Bytes = rows.Rows, rows.Bytes
+				return out, err
 			}
-			b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-			if len(out.Rows) > 0 && out.Bytes+len(b) > maxBytes {
-				stopped = LCQLTruncatedByteLimit
+			if !kept {
+				stopped = TruncatedMaxResultBytes
 				break
 			}
-			out.Rows = append(out.Rows, append(json.RawMessage(nil), b...))
-			out.Bytes += len(b)
 		}
-		if stopped == "" && len(out.Rows) >= limit.Rows && iter.HasMore() {
+		if stopped == "" && rows.Len() >= limit.Rows && iter.HasMore() {
 			// The limit landed on this page's last row; more pages exist.
 			stopped = "limit"
 		}
 	}
+	out.Rows, out.Bytes = rows.Rows, rows.Bytes
 	out.HasMore = stopped != "" || iter.HasMore()
 	switch {
-	case stopped == LCQLTruncatedByteLimit:
-		out.Truncated = LCQLTruncatedByteLimit
+	case stopped == TruncatedMaxResultBytes:
+		out.Truncated = TruncatedMaxResultBytes
 	case stopped == "limit" && limit.Default:
-		out.Truncated = LCQLTruncatedRowLimit
+		out.Truncated = TruncatedDefaultRowLimit
 	}
 	return out, nil
 }
@@ -176,8 +155,8 @@ func mergeLCQLPartial(into, page *lc.SearchPartialInfo) *lc.SearchPartialInfo {
 
 // LCQLRowsResult is the tool result for rows read by CollectLCQLRows: "results"
 // and "has_more", plus "partial" when the search was non-exhaustive, and
-// "truncated" with a "note" when a bound other than the caller's limit cut the
-// rows short. extra adds tool-specific fields.
+// "truncated_reason" with a "note" when a bound other than the caller's limit
+// cut the rows short. extra adds tool-specific fields.
 func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{
 		"results":  r.Rows,
@@ -186,26 +165,9 @@ func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interfa
 	if r.Partial != nil {
 		out["partial"] = r.Partial
 	}
-	if note := lcqlTruncatedNote(r); note != "" {
-		out["truncated"] = r.Truncated
-		out["note"] = note
-	}
+	SetTruncation(out, r.Truncated, len(r.Rows), lcqlNarrow)
 	for k, v := range extra {
 		out[k] = v
 	}
 	return out
-}
-
-func lcqlTruncatedNote(r LCQLRows) string {
-	switch r.Truncated {
-	case LCQLTruncatedRowLimit:
-		return fmt.Sprintf("Only the first %d rows are returned because no limit was given; the query matched more. "+
-			"To see the rest, narrow the time range or filter, aggregate (for example COUNT ... GROUP BY), "+
-			"or pass a larger limit (results stay capped at %d MiB).", len(r.Rows), LCQLMaxResultBytes>>20)
-	case LCQLTruncatedByteLimit:
-		return fmt.Sprintf("Only the first %d rows are returned because they reached the %d MiB result size cap; "+
-			"the query matched more. To see the rest, narrow the time range or filter, select fewer fields, "+
-			"or aggregate (for example COUNT ... GROUP BY).", len(r.Rows), LCQLMaxResultBytes>>20)
-	}
-	return ""
 }

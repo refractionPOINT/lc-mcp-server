@@ -96,7 +96,7 @@ func TestRunSavedQueryHonoursLimit(t *testing.T) {
 		assert.Equal(t, true, out["has_more"])
 		assert.Equal(t, int32(2), api.pageGets.Load(), "pages past the limit are not fetched")
 		assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
-		assert.NotContains(t, out, "truncated", "the caller's own limit is not a truncation")
+		assert.NotContains(t, out, "truncated_reason", "the caller's own limit is not a truncation")
 	})
 
 	t.Run("limit met exactly at a page boundary with more pages left", func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestRunSavedQueryHonoursLimit(t *testing.T) {
 
 		assert.Equal(t, float64(tools.LCQLDefaultRowLimit), out["count"])
 		assert.Equal(t, true, out["has_more"])
-		assert.Equal(t, tools.LCQLTruncatedRowLimit, out["truncated"])
+		assert.Equal(t, tools.TruncatedDefaultRowLimit, out["truncated_reason"])
 		assert.Contains(t, out["note"], "no limit was given")
 		assert.Equal(t, int32(tools.LCQLDefaultRowLimit/100), api.pageGets.Load(), "pages past the default limit are not fetched")
 		assert.Equal(t, int32(1), api.cancels.Load())
@@ -131,10 +131,10 @@ func TestRunSavedQueryHonoursLimit(t *testing.T) {
 
 		out := runSavedQuery(t, map[string]interface{}{"query_name": "my-query", "limit": float64(1e9)})
 
-		assert.Equal(t, float64(tools.LCQLMaxResultBytes/100_000), out["count"])
+		assert.Equal(t, float64(tools.MaxResultBytes/100_000), out["count"])
 		assert.Equal(t, true, out["has_more"])
-		assert.Equal(t, tools.LCQLTruncatedByteLimit, out["truncated"])
-		assert.Equal(t, int32(tools.LCQLMaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
+		assert.Equal(t, tools.TruncatedMaxResultBytes, out["truncated_reason"])
+		assert.Equal(t, int32(tools.MaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
 		assert.Equal(t, int32(1), api.cancels.Load())
 	})
 

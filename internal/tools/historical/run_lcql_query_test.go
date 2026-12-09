@@ -122,7 +122,7 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				assert.Equal(t, true, out["has_more"])
 				assert.Equal(t, int32(2), api.pageGets.Load(), "pages past the limit are not fetched")
 				assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
-				assert.NotContains(t, out, "truncated", "the caller's own limit is not a truncation")
+				assert.NotContains(t, out, "truncated_reason", "the caller's own limit is not a truncation")
 				assert.NotContains(t, out, "note")
 			})
 
@@ -157,7 +157,7 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 
 				assert.Len(t, out["results"], tools.LCQLDefaultRowLimit)
 				assert.Equal(t, true, out["has_more"])
-				assert.Equal(t, tools.LCQLTruncatedRowLimit, out["truncated"])
+				assert.Equal(t, tools.TruncatedDefaultRowLimit, out["truncated_reason"])
 				assert.Contains(t, out["note"], "no limit was given")
 				assert.Equal(t, int32(tools.LCQLDefaultRowLimit/100), api.pageGets.Load(), "pages past the default limit are not fetched")
 				assert.Equal(t, int32(1), api.cancels.Load(), "the unfinished search is cancelled")
@@ -170,11 +170,11 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				out := callLCQLTool(t, tool, map[string]interface{}{"query": "-1h | * | NEW_PROCESS | *", "limit": float64(1e9)})
 
 				results := out["results"].([]any)
-				assert.Equal(t, tools.LCQLMaxResultBytes/100_000, len(results), "rows stop at the one that would cross the cap")
+				assert.Equal(t, tools.MaxResultBytes/100_000, len(results), "rows stop at the one that would cross the cap")
 				assert.Equal(t, true, out["has_more"])
-				assert.Equal(t, tools.LCQLTruncatedByteLimit, out["truncated"])
+				assert.Equal(t, tools.TruncatedMaxResultBytes, out["truncated_reason"])
 				assert.Contains(t, out["note"], "result size cap")
-				assert.Equal(t, int32(tools.LCQLMaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
+				assert.Equal(t, int32(tools.MaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
 				assert.Equal(t, int32(1), api.cancels.Load())
 			})
 
@@ -188,7 +188,7 @@ func TestLCQLToolsHonourLimit(t *testing.T) {
 				assert.Equal(t, false, out["has_more"])
 				assert.Equal(t, int32(3), api.pageGets.Load())
 				assert.Equal(t, int32(0), api.cancels.Load())
-				assert.NotContains(t, out, "truncated")
+				assert.NotContains(t, out, "truncated_reason")
 			})
 		})
 	}

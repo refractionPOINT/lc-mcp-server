@@ -266,7 +266,7 @@ func RegisterRunLCQLQuery() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit, tools.LCQLMaxResultBytes)
+			rows, err := tools.CollectLCQLRows(iter, limit, tools.MaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
@@ -351,7 +351,7 @@ func RegisterRunLCQLQueryFree() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit, tools.LCQLMaxResultBytes)
+			rows, err := tools.CollectLCQLRows(iter, limit, tools.MaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
@@ -522,7 +522,7 @@ func RegisterGetHistoricDetections() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_detections",
-			mcp.WithDescription("Get historic detections for the organization between two epoch timestamps"),
+			mcp.WithDescription("Get historic detections for the organization between two epoch timestamps. Returns {detections, count}; a result cut short by the default row limit or the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest."),
 			mcp.WithNumber("start",
 				mcp.Required(),
 				mcp.Description("Start timestamp in Unix epoch SECONDS (not milliseconds - millisecond values are rejected)")),
@@ -534,7 +534,8 @@ func RegisterGetHistoricDetections() {
 			mcp.WithString("cat",
 				mcp.Description("Detection category to filter by")),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of results to return")),
+				mcp.Description(fmt.Sprintf("Maximum number of detections to return. Defaults to %d when omitted. "+
+					"Results are also cut at %d MiB of detection data whatever the limit.", tools.DefaultRowLimit, tools.MaxResultBytes>>20))),
 			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -568,9 +569,16 @@ func RegisterGetHistoricDetections() {
 				cat = catStr
 			}
 
-			limit := 0 // 0 means no limit
+			// limit is sent to the API as it always was (0 when omitted). A
+			// limit that is not positive asks for no limit, so the default row
+			// limit applies here instead.
+			limit := 0
 			if limitFloat, ok := args["limit"].(float64); ok {
 				limit = int(limitFloat)
+			}
+			rowLimit := tools.LCQLLimit{Rows: tools.DefaultRowLimit, Default: true}
+			if limit > 0 {
+				rowLimit = tools.LCQLLimit{Rows: limit}
 			}
 
 			// Create the request
@@ -583,27 +591,39 @@ func RegisterGetHistoricDetections() {
 				Limit:  limit,
 			}
 
-			// Fetch all detections with pagination
-			allDetects := make([]lc.Detect, 0)
-			for {
+			// Fetch detections page by page, and stop at the row limit or the
+			// result size cap: no page past the one that reaches a bound is
+			// fetched.
+			detects := tools.NewBoundedRows(tools.MaxResultBytes, rowLimit.Rows)
+			stopped := ""
+			for stopped == "" {
 				resp, err := org.HistoricalDetections(req)
 				if err != nil {
 					return tools.ErrorResultf("failed to get historical detections: %v", err), nil
 				}
 
-				allDetects = append(allDetects, resp.Detects...)
-
-				// Truncate before deciding to stop: checking the cursor first
-				// let the final page through untruncated, so the call could
-				// return up to twice the requested limit.
-				if limit > 0 && len(allDetects) >= limit {
-					allDetects = allDetects[:limit]
-					break
+				for i := range resp.Detects {
+					if detects.Len() >= rowLimit.Rows {
+						stopped = "limit"
+						break
+					}
+					kept, err := detects.Add(&resp.Detects[i])
+					if err != nil {
+						return tools.ErrorResultf("failed to get historical detections: %v", err), nil
+					}
+					if !kept {
+						stopped = tools.TruncatedMaxResultBytes
+						break
+					}
 				}
 
 				// Check if there's a next cursor
 				if resp.NextCursor == "" {
 					break
+				}
+				if stopped == "" && detects.Len() >= rowLimit.Rows {
+					// The limit landed on this page's last row; more pages exist.
+					stopped = "limit"
 				}
 
 				// Update cursor for next iteration
@@ -611,9 +631,18 @@ func RegisterGetHistoricDetections() {
 			}
 
 			result := map[string]interface{}{
-				"detections": allDetects,
-				"count":      len(allDetects),
+				"detections": detects.Rows,
+				"count":      detects.Len(),
 			}
+			// The caller's own limit reached adds nothing, as before.
+			reason := stopped
+			if reason == "limit" {
+				reason = ""
+				if rowLimit.Default {
+					reason = tools.TruncatedDefaultRowLimit
+				}
+			}
+			tools.SetTruncation(result, reason, detects.Len(), "narrow the time range, or filter by sid or cat")
 
 			return tools.SuccessResult(result), nil
 		},
