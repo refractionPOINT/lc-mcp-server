@@ -112,8 +112,8 @@ github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10/go.mod h1
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/redis/go-redis/v9 v9.17.2 h1:P2EGsA4qVIM3Pp+aPocCJ7DguDHhqrXNhVcEp4ViluI=
 github.com/redis/go-redis/v9 v9.17.2/go.mod h1:u410H11HMLoB+TP67dz8rL9s6QW2j76l0//kSOd3370=
-github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261207133953-a4fb3f9b2099 h1:GB1oR0Unu6bPkYFPOkEMxB0ApeyMHUoGWYYcpFe/BD8=
-github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261207133953-a4fb3f9b2099/go.mod h1:Te1GcqTN9HV96jp8mMLKEOiEtedQJSpWOWIj00xokLE=
+github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261210162009-1d86a8932baf h1:yhDT0WYBJAwzGQ2NEG7lzlUDAJ0mGxl63ZFeC7akoss=
+github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261210162009-1d86a8932baf/go.mod h1:Te1GcqTN9HV96jp8mMLKEOiEtedQJSpWOWIj00xokLE=
 github.com/rivo/uniseg v0.1.0/go.mod h1:J6wj4VEh+S6ZtnVlnTBMWIodfgj8LQOQFoIToxlJtxc=
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
