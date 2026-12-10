@@ -39,9 +39,13 @@ type lcqlSearchAPI struct {
 	// padBytes, when set, pads each row with that many bytes.
 	padBytes int
 	// partial, keyed by 1-based page number, is that page's "partial" block.
-	partial  map[int]map[string]any
-	pageGets atomic.Int32
-	cancels  atomic.Int32
+	partial map[int]map[string]any
+	// validateError, when set, is the error the validate call answers with.
+	validateError string
+	// validated records the query each validate call was sent.
+	validated []string
+	pageGets  atomic.Int32
+	cancels   atomic.Int32
 }
 
 func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
@@ -52,6 +56,15 @@ func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
 		case strings.HasSuffix(p, "/orgs/"+queryTestOID+"/url"):
 			_, _ = fmt.Fprintf(w, `{"url":{"search":%q}}`, fakeAPI.Server.URL)
 		case r.Method == http.MethodPost && p == "/v1/search/validate":
+			var body struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			s.validated = append(s.validated, body.Query)
+			if s.validateError != "" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": s.validateError})
+				return
+			}
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodPost && p == "/v1/search":
 			_, _ = w.Write([]byte(`{"queryId":"q-1"}`))
