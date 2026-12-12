@@ -53,6 +53,8 @@ type gateway struct {
 	records map[string]map[string]any
 	writes  []hiveWrite
 	deletes []string
+	// denied hive records ("<hive>/<name>") answer 403, like a caller without the hive's get permission.
+	denied map[string]bool
 }
 
 type hiveWrite struct {
@@ -63,7 +65,7 @@ type hiveWrite struct {
 }
 
 func newGateway(t *testing.T) *gateway {
-	g := &gateway{routes: map[string]func(map[string]any) (int, any){}, records: map[string]map[string]any{}}
+	g := &gateway{routes: map[string]func(map[string]any) (int, any){}, records: map[string]map[string]any{}, denied: map[string]bool{}}
 	fakeAPI.Handle(t, g.serve)
 	return g
 }
@@ -120,6 +122,10 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 	name, _ := url.PathUnescape(parts[2])
 	key, kind := parts[0]+"/"+name, parts[3]
 	rec, exists := g.records[key]
+	if g.denied[key] {
+		send(403, map[string]string{"error": "forbidden"})
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && !exists:
 		send(404, map[string]string{"error": "RECORD_NOT_FOUND"})
@@ -216,7 +222,7 @@ const source = "{\"schema\": 1, \"inputs\": {\"sid\": \"string\"},\n  \"steps\":
 var allTools = []string{
 	"workflow_catalog", "workflow_validate", "workflow_simulate", "workflow_import_story", "workflow_start_run", "workflow_list_runs",
 	"workflow_get_run", "workflow_decide", "workflow_cancel_run", "workflow_list", "workflow_get", "workflow_set", "workflow_delete",
-	"workflow_policy_list", "workflow_policy_get", "workflow_policy_set", "workflow_policy_delete",
+	"workflow_policy_list", "workflow_policy_get", "workflow_policy_set", "workflow_policy_delete", "workflow_rollback", "workflow_replay_run",
 }
 
 func TestEveryToolIsRegisteredClassifiedAndInAProfile(t *testing.T) {
