@@ -16,7 +16,7 @@ import (
 // variable runs with) and check that nothing of Workflows is reachable. Gate-on behaviour is covered by the tests of
 // internal/tools/workflows and internal/tools.
 
-var workflowProfiles = []string{workflows.Profile, workflows.ReadonlyProfile, workflows.PolicyProfile}
+var workflowProfiles = []string{workflows.Profile, workflows.ReadonlyProfile, workflows.PolicyProfile, workflows.ApprovalProfile}
 
 func requireWorkflowsGateOff(t *testing.T) {
 	t.Helper()

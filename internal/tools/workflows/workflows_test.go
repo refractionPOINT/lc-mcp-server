@@ -9,13 +9,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
@@ -218,7 +221,7 @@ var allTools = []string{
 
 func TestEveryToolIsRegisteredClassifiedAndInAProfile(t *testing.T) {
 	inProfiles := map[string][]string{}
-	for _, p := range []string{Profile, ReadonlyProfile, PolicyProfile} {
+	for _, p := range []string{Profile, ReadonlyProfile, PolicyProfile, ApprovalProfile} {
 		for _, name := range tools.ProfileDefinitions[p] {
 			inProfiles[name] = append(inProfiles[name], p)
 		}
@@ -250,6 +253,8 @@ func TestProfilesKeepPolicyAndRuntimeAuthorityApart(t *testing.T) {
 		a, _ := tools.AnnotationFor(name)
 		assert.True(t, a.ReadOnly, "%s in %s", name, ReadonlyProfile)
 	}
+	assert.NotContains(t, tools.ProfileDefinitions[Profile], "workflow_decide")
+	assert.ElementsMatch(t, []string{"workflow_get_run", "workflow_list_runs", "workflow_decide"}, tools.ProfileDefinitions[ApprovalProfile])
 	assert.NotContains(t, tools.ProfileDefinitions[Profile], "workflow_policy_set")
 	assert.NotContains(t, tools.ProfileDefinitions[Profile], "workflow_policy_delete")
 	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_cancel_run", "workflow_set", "workflow_delete", "workflow_import_story"} {
@@ -365,7 +370,7 @@ func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
 // A start, a decision and a cancel are sent once, whatever the answer: the client never re-sends an effect, and an
 // answer that cannot say whether it was taken says so.
 func TestEffectsAreSentOnceAndAnUnknownOutcomeIsReported(t *testing.T) {
-	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusRequestTimeout, http.StatusConflict} {
+	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusRequestTimeout, http.StatusForbidden, http.StatusConflict} {
 		g := newGateway(t)
 		g.reply("POST runs", status, map[string]any{"error": "x"})
 		g.reply("POST runs/r-1/decision", status, map[string]any{"error": "x"})
@@ -438,7 +443,7 @@ func TestSetStoresTheSourceByteForByteAndNeverTouchesThePolicy(t *testing.T) {
 	assert.Nil(t, writes[1].usrMtd, "a replace without overrides keeps the record's metadata")
 
 	res, _ = run(t, "workflow_set", map[string]any{"name": "inventory", "source": source, "etag": "stale"})
-	assert.True(t, res.IsError, "a stale etag is refused by the hive")
+	assert.True(t, res.IsError, "a stale etag is refused before writing")
 
 	for _, w := range func() []hiveWrite { _, _, w := g.snapshot(); return w }() {
 		assert.Equal(t, workflowHive, w.hive, "workflow_set never writes a policy")
@@ -606,5 +611,120 @@ func TestCreatesSendAConditionEvenAfterCheckingAbsence(t *testing.T) {
 	require.Len(t, writes, 2)
 	for _, w := range writes {
 		require.NotEmpty(t, w.etag)
+	}
+}
+
+func TestDeletedRecordsCannotBeReplaced(t *testing.T) {
+	for _, tc := range []struct {
+		name, hive string
+		data       map[string]any
+	}{
+		{"workflow", workflowHive, map[string]any{"source": source}},
+		{"workflow_policy", policyHive, map[string]any{"sha256": sum(source), "allow_manual": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGateway(t)
+			g.seed(tc.hive, "inventory", tc.data, "initial")
+			args := map[string]any{"name": "inventory"}
+			res, record := run(t, tc.name+"_get", args)
+			require.False(t, res.IsError, text(res))
+			require.Equal(t, "initial", record["etag"])
+			res, _ = run(t, tc.name+"_delete", args)
+			require.False(t, res.IsError, text(res))
+			for k, v := range tc.data {
+				args[k] = v
+			}
+			for _, etag := range []any{record["etag"], "", nil} {
+				args["etag"] = etag
+				res, _ = run(t, tc.name+"_set", args)
+				require.True(t, res.IsError)
+				if etag == record["etag"] {
+					assert.Contains(t, text(res), "deleted")
+				}
+			}
+			_, _, writes := g.snapshot()
+			assert.Empty(t, writes)
+		})
+	}
+}
+
+func TestRefusedMetadataReadCannotAuthorizeCreate(t *testing.T) {
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected %s after a refused read", r.Method)
+		}
+		http.Error(w, "denied: RECORD_NOT_FOUND", http.StatusForbidden)
+	})
+	res, _ := run(t, "workflow_set", map[string]any{"name": "inventory", "source": source})
+	require.True(t, res.IsError)
+	require.Len(t, fakeAPI.Requests(), 1)
+}
+
+func TestStartRefreshesOnlyOnce(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var exchanges atomic.Int32
+			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				exchanges.Add(1)
+				_, _ = io.WriteString(w, `{"jwt":"refreshed"}`)
+			}))
+			defer issuer.Close()
+			t.Setenv("LC_JWT_URL", issuer.URL)
+			require.Equal(t, issuer.URL, auth.JWTURL())
+			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Header.Get("Authorization") {
+				case "bearer original":
+					w.WriteHeader(http.StatusUnauthorized)
+				case "bearer refreshed":
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"run_id":"one","state":"ready"}`)
+				default:
+					t.Error("unexpected credential")
+					w.WriteHeader(http.StatusForbidden)
+				}
+			})
+			cache := auth.NewSDKCache(time.Minute, nil)
+			defer cache.Close()
+			ctx := auth.WithAuthContext(auth.WithSDKCache(t.Context(), cache), &auth.AuthContext{Mode: auth.AuthModeNormal, OID: testOID, APIKey: "22222222-2222-4222-8222-222222222222", JWTToken: "original"})
+			res, err := handleStartRun(ctx, map[string]any{"workflow": "inventory", "idempotency_key": "ticket-42"})
+			require.NoError(t, err)
+			assert.Equal(t, status == http.StatusUnauthorized, res.IsError, text(res))
+			require.Equal(t, int32(1), exchanges.Load())
+			calls := fakeAPI.Requests()
+			require.Len(t, calls, 2)
+			assert.Equal(t, calls[0].Body, calls[1].Body)
+		})
+	}
+}
+
+func TestStartWithOnlyAJWTDoesNotRetryUnauthorized(t *testing.T) {
+	g := newGateway(t)
+	g.reply("POST runs", http.StatusUnauthorized, map[string]any{"error": "invalid token"})
+	res, _ := run(t, "workflow_start_run", map[string]any{"workflow": "inventory", "idempotency_key": "key"})
+	require.True(t, res.IsError)
+	assert.Len(t, fakeAPI.Requests(), 1)
+}
+
+func TestMissingStartResponseIsUncertain(t *testing.T) {
+	for _, problem := range []string{"disconnected", "oversized"} {
+		t.Run(problem, func(t *testing.T) {
+			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+				if problem == "disconnected" {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Errorf("hijack: %v", err)
+						return
+					}
+					conn.Close()
+					return
+				}
+				_, _ = io.WriteString(w, strings.Repeat("x", maxResponseBytes+1))
+			})
+			res, _ := run(t, "workflow_start_run", map[string]any{"workflow": "inventory", "idempotency_key": "ticket-42"})
+			require.True(t, res.IsError)
+			assert.Contains(t, text(res), "outcome is unknown")
+			assert.Contains(t, text(res), "SAME idempotency_key")
+			assert.Len(t, fakeAPI.Requests(), 1)
+		})
 	}
 }

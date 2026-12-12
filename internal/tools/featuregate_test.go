@@ -56,6 +56,7 @@ func TestApplyFeatureGatesKeepsEachGateToItsOwnProfiles(t *testing.T) {
 			"workflows":            {"workflow_start_run"},
 			"workflows_readonly":   {"workflow_get_run"},
 			"workflows_policy":     {"workflow_policy_set"},
+			"workflows_approval":   {"workflow_decide"},
 		}
 	}
 	for _, c := range []struct {
@@ -64,8 +65,8 @@ func TestApplyFeatureGatesKeepsEachGateToItsOwnProfiles(t *testing.T) {
 	}{
 		{"", "", []string{"core"}},
 		{"true", "", []string{"core", "investigation_engine"}},
-		{"", "true", []string{"core", "workflows", "workflows_policy", "workflows_readonly"}},
-		{"true", "1", []string{"core", "investigation_engine", "workflows", "workflows_policy", "workflows_readonly"}},
+		{"", "true", []string{"core", "workflows", "workflows_policy", "workflows_readonly", "workflows_approval"}},
+		{"true", "1", []string{"core", "investigation_engine", "workflows", "workflows_policy", "workflows_readonly", "workflows_approval"}},
 	} {
 		t.Setenv(EnvInvestigationEngine, c.ie)
 		t.Setenv(EnvWorkflows, c.wf)

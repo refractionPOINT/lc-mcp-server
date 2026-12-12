@@ -1,11 +1,11 @@
 # Workflows tools (experimental)
 
-The `workflows`, `workflows_readonly` and `workflows_policy` profiles expose LimaCharlie Workflows: declarative
+The `workflows`, `workflows_readonly`, `workflows_approval` and `workflows_policy` profiles expose LimaCharlie Workflows: declarative
 automations stored per organization and run by the regional workflows service. The runtime tools call the gateway
 routes `/v1/workflows/{oid}/...` with the caller's own credential; the definition and policy tools read and write
 the `workflow` and `workflow_policy` Hive types.
 
-> **Off by default.** The `workflow_*` tools and the three profiles exist only when the server is started with
+> **Off by default.** The `workflow_*` tools and the four profiles exist only when the server is started with
 > `WORKFLOWS_ENABLED=true` (or `1`), the same variable that turns the Workflows API on in the gateway, Hive and the
 > workflows service. Without it the tools are not registered: they are absent from `tools/list` on every endpoint
 > including `all`, `/mcp/workflows` is not a route, `MCP_PROFILE=workflows` is an invalid profile, and naming one in
@@ -30,6 +30,8 @@ until a policy writer approves the new digest. The tools keep that split:
   exactly as given.
 - Neither replaces an existing record unless the caller passes the `etag` of the version it read; a stale etag is
   refused by Hive.
+- The `workflows` profile cannot decide approvals. Use `workflows_approval` to list runs, inspect a pending step and explicitly approve or deny it. This profile cannot start runs.
+- Profiles control tool discovery. To enforce separate approvers, give `workflow.approve` only to a separate identity with `workflow.run.get`. The `all` profile includes both tools and the API checks the caller's permissions on each request.
 - The `workflows` profile has no policy writes. The `workflows_policy` profile can review definitions and write policies,
   but cannot store definitions, start runs or decide approvals.
 
@@ -42,14 +44,14 @@ until a policy writer approves the new digest. The tools keep that split:
 | `workflow_simulate` | Dry run with `mocks` (step id to mocked output, or `{"decision": "approve"\|"deny"}` for an approval). No real action, secret, sleep or stored run; a step without a mock is `blocked`. Returns the state, per step results and `issues` | `workflow.set` | workflows |
 | `workflow_import_story` | Import story JSON: converts an exported automation story into a **draft** definition. Returns `compatible`, `source` and `sha256` only when everything converts, and `issues`. Stores, publishes and runs nothing | `workflow.set` | workflows |
 | `workflow_start_run` | Starts a run of a stored workflow. **High impact**: the run performs real actions. `idempotency_key` is required and comes from the user; sent once, never retried | `workflow.exec` | workflows |
-| `workflow_list_runs` | Runs, newest first, 50 per page; `state`, `cursor` | `workflow.run.get` | workflows, workflows_readonly |
-| `workflow_get_run` | One run: state, pending approval, ordered events | `workflow.run.get` | workflows, workflows_readonly |
-| `workflow_decide` | Approves or denies a pending approval. **High impact**; the decision has no default and must be the user's. Sent once | `workflow.approve`, `workflow.run.get` | workflows |
+| `workflow_list_runs` | Runs, newest first, 50 per page; `state`, `cursor` | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
+| `workflow_get_run` | One run: state, pending approval, ordered events | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
+| `workflow_decide` | Approves or denies a pending approval. **High impact**; the decision has no default and must be the user's. Sent once | `workflow.approve`, `workflow.run.get` | workflows_approval |
 | `workflow_cancel_run` | Cancels a run. Terminal; sent once | `workflow.cancel` | workflows |
-| `workflow_list`, `workflow_get` | Stored definitions with the `sha256` and size of each source (`include_source` adds the text); one definition with its source, digest and `etag` | `workflow.get` | all three |
+| `workflow_list`, `workflow_get` | Stored definitions with the `sha256` and size of each source (`include_source` adds the text); one definition with its source, digest and `etag` | `workflow.get` | workflows, workflows_readonly, workflows_policy |
 | `workflow_set` | Stores a definition. Replacing needs `etag`. Returns the stored `sha256` | `workflow.set`, `workflow.get` | workflows |
 | `workflow_delete` | Deletes a definition (its policy stays) | `workflow.del` | workflows |
-| `workflow_policy_list`, `workflow_policy_get` | Policies, with their `etag` | `workflow_policy.get` | all three |
+| `workflow_policy_list`, `workflow_policy_get` | Policies, with their `etag` | `workflow_policy.get` | workflows, workflows_readonly, workflows_policy |
 | `workflow_policy_set` | Writes a policy exactly as given. **High impact**: grants authority. Requires `sha256`; replacing needs `etag`. Reports whether the digest matches the stored definition (`matches_stored_source`) | `workflow_policy.set`, `workflow_policy.get` | workflows_policy |
 | `workflow_policy_delete` | Deletes a policy: the workflow can no longer start | `workflow_policy.del` | workflows_policy |
 
