@@ -12,50 +12,93 @@ import (
 // X-MCP-Tools header or lc_call_tool can reach them.
 const EnvInvestigationEngine = "INVESTIGATION_ENGINE_ENABLED"
 
-// investigationEngineProfiles are the profiles that only exist while the Investigation Engine gate is on.
-var investigationEngineProfiles = []string{"investigation_engine", "investigation_engine_readonly"}
+// EnvWorkflows turns the Workflows tools and profiles on, exactly like EnvInvestigationEngine does for the
+// Investigation Engine: unset, or anything but "true" or "1", leaves the workflow_* tools unregistered and the
+// workflows profiles undefined. It has the same name as the variable that turns the Workflows API on in the
+// gateway, the Hive service and the workflows service, so a server is only switched on where the API exists.
+const EnvWorkflows = "WORKFLOWS_ENABLED"
 
-// InvestigationEngineEnabled reports whether the Investigation Engine gate is on.
-func InvestigationEngineEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvInvestigationEngine))) {
+// featureGate is one experimental feature that is off unless its environment variable says otherwise: its
+// tools are held out of the registry and its profiles are removed while it is off.
+type featureGate struct {
+	env      string
+	profiles []string
+	// held are the gate's tools declared while it is off. They are not in the registry, so nothing that
+	// resolves a tool by name (tools/list, tools/call, X-MCP-Tools, lc_call_tool) can reach them.
+	held []*ToolRegistration
+}
+
+func (g *featureGate) enabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(g.env))) {
 	case "true", "1":
 		return true
 	}
 	return false
 }
 
-// applyFeatureGates removes the profiles of every feature whose gate is off. It runs on whatever the
-// profile definitions were loaded from (profiles.yaml, a PROFILES_CONFIG_PATH file or the built-in
-// fallback), so the gate cannot be bypassed by the way the profiles were defined. Because "all" is the union
-// of the defined profiles, it loses the gated tools with them.
-func applyFeatureGates(profiles map[string][]string) {
-	if InvestigationEngineEnabled() {
-		return
-	}
-	for _, name := range investigationEngineProfiles {
-		delete(profiles, name)
-	}
-}
-
-// heldTools are the Investigation Engine tools declared while the gate is off. They are not in the registry,
-// so nothing that resolves a tool by name (tools/list, tools/call, X-MCP-Tools, lc_call_tool) can reach them.
-var heldTools []*ToolRegistration
-
-// RegisterInvestigationEngineTool registers an Investigation Engine tool when INVESTIGATION_ENGINE_ENABLED is
-// on, and otherwise only remembers it.
-func RegisterInvestigationEngineTool(reg *ToolRegistration) {
-	if !InvestigationEngineEnabled() {
-		heldTools = append(heldTools, reg)
+// register registers reg when the gate is on, and otherwise only remembers it.
+func (g *featureGate) register(reg *ToolRegistration) {
+	if !g.enabled() {
+		g.held = append(g.held, reg)
 		return
 	}
 	RegisterTool(reg)
 }
 
+// enableForTest turns the gate on after init has run. It panics outside a test binary.
+func (g *featureGate) enableForTest(caller string) {
+	if !testing.Testing() {
+		panic("tools." + caller + " called outside a test binary")
+	}
+	os.Setenv(g.env, "true")
+	for _, reg := range g.held {
+		RegisterTool(reg)
+	}
+	g.held = nil
+	loadProfileDefinitions()
+}
+
+var (
+	investigationEngineGate = &featureGate{env: EnvInvestigationEngine, profiles: []string{"investigation_engine", "investigation_engine_readonly"}}
+	workflowsGate           = &featureGate{env: EnvWorkflows, profiles: []string{"workflows", "workflows_readonly", "workflows_policy"}}
+	featureGates            = []*featureGate{investigationEngineGate, workflowsGate}
+)
+
+// InvestigationEngineEnabled reports whether the Investigation Engine gate is on.
+func InvestigationEngineEnabled() bool { return investigationEngineGate.enabled() }
+
+// WorkflowsEnabled reports whether the Workflows gate is on.
+func WorkflowsEnabled() bool { return workflowsGate.enabled() }
+
+// applyFeatureGates removes the profiles of every feature whose gate is off. It runs on whatever the
+// profile definitions were loaded from (profiles.yaml, a PROFILES_CONFIG_PATH file or the built-in
+// fallback), so the gate cannot be bypassed by the way the profiles were defined. Because "all" is the union
+// of the defined profiles, it loses the gated tools with them.
+func applyFeatureGates(profiles map[string][]string) {
+	for _, g := range featureGates {
+		if g.enabled() {
+			continue
+		}
+		for _, name := range g.profiles {
+			delete(profiles, name)
+		}
+	}
+}
+
+// RegisterInvestigationEngineTool registers an Investigation Engine tool when INVESTIGATION_ENGINE_ENABLED is
+// on, and otherwise only remembers it.
+func RegisterInvestigationEngineTool(reg *ToolRegistration) { investigationEngineGate.register(reg) }
+
+// RegisterWorkflowsTool registers a Workflows tool when WORKFLOWS_ENABLED is on, and otherwise only remembers it.
+func RegisterWorkflowsTool(reg *ToolRegistration) { workflowsGate.register(reg) }
+
 // HeldToolNames returns the tools declared but kept out of the registry by a gate that is off.
 func HeldToolNames() []string {
-	names := make([]string, 0, len(heldTools))
-	for _, reg := range heldTools {
-		names = append(names, reg.Name)
+	var names []string
+	for _, g := range featureGates {
+		for _, reg := range g.held {
+			names = append(names, reg.Name)
+		}
 	}
 	return names
 }
@@ -65,13 +108,8 @@ func HeldToolNames() []string {
 // full tool catalog; the gate is otherwise fixed at process start. It panics outside a test binary, so
 // production code cannot use it to bypass the gate.
 func EnableInvestigationEngineForTest() {
-	if !testing.Testing() {
-		panic("tools.EnableInvestigationEngineForTest called outside a test binary")
-	}
-	os.Setenv(EnvInvestigationEngine, "true")
-	for _, reg := range heldTools {
-		RegisterTool(reg)
-	}
-	heldTools = nil
-	loadProfileDefinitions()
+	investigationEngineGate.enableForTest("EnableInvestigationEngineForTest")
 }
+
+// EnableWorkflowsForTest is EnableInvestigationEngineForTest for the Workflows gate.
+func EnableWorkflowsForTest() { workflowsGate.enableForTest("EnableWorkflowsForTest") }

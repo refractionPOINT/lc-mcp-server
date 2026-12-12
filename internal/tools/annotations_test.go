@@ -37,6 +37,7 @@ import (
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/rules"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/schemas"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/vulnerability"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/workflows"
 )
 
 func sortedToolNames() []string {

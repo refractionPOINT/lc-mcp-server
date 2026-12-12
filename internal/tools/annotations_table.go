@@ -326,21 +326,39 @@ var toolAnnotations = map[string]Annotation{
 	"get_os_version":          read().Open(), // sensor.SimpleRequest(os_version) tasks the live endpoint for introspection only; no endpoint state change
 	"get_processes":           read().Open(), // sensor.SimpleRequest(os_processes) tasks the live endpoint for introspection only; no endpoint state change
 	// --- investigation engine ---
-	"investigate_cancel":         destroy().Open(), // POST runs/{id}/cancel: ends a run, expires its open approvals; revert_leases reverts the caller's permitted leases (terminal, not undoable)
-	"investigate_answer":         write(),          // POST runs/{id}/agent-answers/{request}: answers the ai_agent step that started this session; taken once (a second answer is a 409), so not idempotent; changes only that step's value, never an outcome or an action
-	"investigate_queue":          read(),           // GET queue: the org's run queue counts; nothing changes
-	"investigate_flush_queue":    destroy(),        // POST queue/flush: cancels the queued, not yet running starts of a rule, a template or the org; each becomes a terminal flushed run (cannot be undone); a later flush cancels more, so not idempotent
-	"investigate_compare":        write(),          // POST runs/{id}/compare or compare: offline replay of recorded facts, nothing stored; the gateway gates it with investigation.set (like test_plan), so it is kept out of read scope and the read-only profile
-	"investigate_coverage":       read(),           // GET templates/coverage: which template a trigger picks; nothing changes
-	"investigate_get_labels":     read(),           // GET runs/{id}/labels
-	"investigate_list_runs":      read(),           // GET runs
-	"investigate_stats":          read(),           // GET stats
-	"investigate_submit_label":   write().Idem(),   // POST runs/{id}/labels: same run + revision + content returns the same entry; a label never changes what the engine does
-	"investigate_authoring_kit":  read(),           // GET authoring-kit: static schema/guide plus the org's operator catalog and policy; nothing changes
-	"investigate_delete":         destroy(),        // DELETE runs/{id}
-	"investigate_get":            read(),           // GET runs/{id}[/steps|/events|/case]; events long-poll is still a read
-	"investigate_list_templates": read(),           // GET templates
-	"investigate_operators":      read(),           // GET operators
+	"investigate_cancel":       destroy().Open(), // POST runs/{id}/cancel: ends a run, expires its open approvals; revert_leases reverts the caller's permitted leases (terminal, not undoable)
+	"investigate_answer":       write(),          // POST runs/{id}/agent-answers/{request}: answers the ai_agent step that started this session; taken once (a second answer is a 409), so not idempotent; changes only that step's value, never an outcome or an action
+	"investigate_queue":        read(),           // GET queue: the org's run queue counts; nothing changes
+	"investigate_flush_queue":  destroy(),        // POST queue/flush: cancels the queued, not yet running starts of a rule, a template or the org; each becomes a terminal flushed run (cannot be undone); a later flush cancels more, so not idempotent
+	"investigate_compare":      write(),          // POST runs/{id}/compare or compare: offline replay of recorded facts, nothing stored; the gateway gates it with investigation.set (like test_plan), so it is kept out of read scope and the read-only profile
+	"investigate_coverage":     read(),           // GET templates/coverage: which template a trigger picks; nothing changes
+	"investigate_get_labels":   read(),           // GET runs/{id}/labels
+	"investigate_list_runs":    read(),           // GET runs
+	"investigate_stats":        read(),           // GET stats
+	"investigate_submit_label": write().Idem(),   // POST runs/{id}/labels: same run + revision + content returns the same entry; a label never changes what the engine does
+	// Workflows (WORKFLOWS_ENABLED). The pure routes the gateway gates with workflow.set are writes, like investigate_compare.
+	"workflow_catalog":           write().Idem(),          // GET catalog: the language description; pure, gated by workflow.set
+	"workflow_validate":          write().Idem(),          // POST validate: pure, gated by workflow.set
+	"workflow_simulate":          write().Idem(),          // POST simulate: mocked dry run, nothing runs or is stored; gated by workflow.set
+	"workflow_import_story":      write().Idem(),          // POST import: returns a draft source only; nothing stored or published; gated by workflow.set
+	"workflow_start_run":         destroy().Open().Idem(), // POST runs: runs real actions (HTTP, extensions, sensor isolation); the caller's idempotency_key returns the same run
+	"workflow_list_runs":         read(),                  // POST runs/search: a read (workflow.run.get)
+	"workflow_get_run":           read(),                  // GET runs/{id}
+	"workflow_decide":            destroy().Open(),        // POST runs/{id}/decision: approving releases real actions; approval ids are single use
+	"workflow_cancel_run":        destroy(),               // POST runs/{id}/cancel: terminal
+	"workflow_list":              read(),                  // workflow hive listing
+	"workflow_get":               read(),                  // workflow hive record
+	"workflow_set":               destroy().Idem(),        // workflow hive write; replacing needs the etag; changes the digest so new runs stop until the policy is updated
+	"workflow_delete":            destroy().Idem(),        // workflow hive delete
+	"workflow_policy_list":       read(),                  // workflow_policy hive listing
+	"workflow_policy_get":        read(),                  // workflow_policy hive record
+	"workflow_policy_set":        destroy().Idem(),        // workflow_policy hive write: grants authority; replacing needs the etag
+	"workflow_policy_delete":     destroy().Idem(),        // workflow_policy hive delete
+	"investigate_authoring_kit":  read(),                  // GET authoring-kit: static schema/guide plus the org's operator catalog and policy; nothing changes
+	"investigate_delete":         destroy(),               // DELETE runs/{id}
+	"investigate_get":            read(),                  // GET runs/{id}[/steps|/events|/case]; events long-poll is still a read
+	"investigate_list_templates": read(),                  // GET templates
+	"investigate_operators":      read(),                  // GET operators
 	"investigate_get_pack":       read(),
 	"investigate_save_pack":      destroy().Idem(),
 	"investigate_delete_pack":    destroy().Idem(),

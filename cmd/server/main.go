@@ -32,6 +32,7 @@ import (
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/rules"         // Detection engineering tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/schemas"       // Event schema tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/vulnerability" // Vulnerability management tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/workflows"
 )
 
 func main() {

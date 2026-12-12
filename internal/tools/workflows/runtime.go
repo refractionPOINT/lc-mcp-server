@@ -1,0 +1,439 @@
+package workflows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+)
+
+// Profiles. Each is defined only while WORKFLOWS_ENABLED is on (tools.EnvWorkflows).
+const (
+	// Profile authors, tests and runs workflows: everything except writing policies.
+	Profile = "workflows"
+	// ReadonlyProfile reads definitions, policies and runs.
+	ReadonlyProfile = "workflows_readonly"
+	// PolicyProfile reviews definitions and writes the policies that let them run.
+	PolicyProfile = "workflows_policy"
+)
+
+// lifecycle is the loop every workflow tool teaches, so an agent that has read any one description knows where it is.
+const lifecycle = "Workflow lifecycle (experimental): (1) workflow_catalog for the language (input types, actions with their fields and kind, limits, an example); " +
+	"(2) write the definition as JSON text (schema 1, `inputs`, ordered `steps`); (3) workflow_validate until it is valid; " +
+	"(4) workflow_simulate with `mocks` for every remote action and approval: nothing runs, nothing is stored; " +
+	"(5) workflow_set stores the definition under its slug; a stored definition does NOT run: (6) a person with workflow_policy.set reviews it and " +
+	"writes its policy (workflow_policy_set) pinning the definition's exact sha256 and listing what it may reach; any later edit of the definition " +
+	"changes its sha256 and stops new runs until the policy is updated; (7) workflow_start_run with an idempotency_key the user chose. " +
+	"Nothing here publishes a policy, grants authority or approves a step on its own."
+
+var (
+	// workflowNameRe is the slug of a workflow (legion_config_hive hives/def_workflow.go workflowNameRe).
+	workflowNameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	// idRe is a run or approval id as the gateway accepts it (lc_api-go investigateIDRe).
+	idRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+)
+
+// maxShortString bounds the short strings the gateway accepts (steps, states, cursors, idempotency keys).
+const maxShortString = 128
+
+func init() {
+	register("workflow_catalog", Profile,
+		"Describe the workflow language this org's workflows service accepts: `schema` (the definition schema version), `inputs` (the input types), "+
+			"`actions` (per action its `use` name, `kind` control|read|write, a description and its `fields`), `limits` (steps, source_bytes, inputs_bytes) "+
+			"and `example` (a complete definition as JSON text). Call it first when writing a definition. Nothing runs and nothing is read from the org. "+
+			"Requires workflow.set. "+lifecycle,
+		nil, handleCatalog)
+
+	register("workflow_validate", Profile,
+		"Check a workflow definition without storing or running anything. Returns the `sha256` of the exact text (the digest a policy must pin) and the "+
+			"step count; an invalid definition is refused with the service's error. Requires workflow.set. "+lifecycle,
+		[]mcp.ToolOption{
+			mcp.WithString("source", mcp.Required(), mcp.Description("The workflow definition as JSON text, exactly as it will be stored: the sha256 is over these bytes.")),
+		}, handleValidate)
+
+	register("workflow_simulate", Profile,
+		"Dry-run a workflow definition with mocked results. No real action runs, no secret is resolved, no wait sleeps and no run is stored. "+
+			"Every remote action needs a mock (its step id mapped to the output object it should return) and every approval a mock "+
+			"(`{\"decision\": \"approve\"}` or `{\"decision\": \"deny\"}`); a step without one is `blocked`. Returns `state` (completed, blocked, denied or invalid), "+
+			"the `sha256` of the source, per step its `state` (mocked, skipped, completed, blocked or denied), `reason` and `output`, and `issues` "+
+			"(path, code, message) when the definition is invalid. Inputs and mocks may hold sensitive values: use synthetic data. Requires workflow.set. "+lifecycle,
+		[]mcp.ToolOption{
+			mcp.WithString("source", mcp.Required(), mcp.Description("The workflow definition as JSON text.")),
+			mcp.WithObject("inputs", mcp.Description("Optional. The run's inputs, by name; default {}.")),
+			mcp.WithObject("mocks", mcp.Description("Optional. Step id -> the mocked output object of a remote action, or {\"decision\": \"approve\"|\"deny\"} for an approval step; default {}.")),
+		}, handleSimulate)
+
+	register("workflow_import_story", Profile,
+		"Import story JSON: convert an exported automation story (the raw JSON export, as text) into a DRAFT workflow definition. Nothing is stored, "+
+			"published or run. Returns `compatible`; when the whole story converts, `source` (the definition as JSON text) and its `sha256`; and `issues` "+
+			"(path, code, message) for every part with no equivalent. A story with any unsupported part returns no source. Review the draft, then "+
+			"workflow_validate, workflow_simulate and workflow_set it like any definition: importing never creates a workflow or a policy. "+
+			"Requires workflow.set. "+lifecycle,
+		[]mcp.ToolOption{
+			mcp.WithString("story", mcp.Required(), mcp.Description("The story's raw JSON export, as text (at most about 1 MiB).")),
+		}, handleImportStory)
+
+	register("workflow_start_run", Profile,
+		"Start a run of a stored workflow. HIGH IMPACT: the run performs the workflow's real actions (HTTP requests, extension calls, sensor tasking such as "+
+			"network isolation) within what its policy allows, with the policy's identity. Only start a run the user asked for, with inputs they gave or confirmed. "+
+			"The workflow runs only when its policy exists, is enabled, allows manual starts and pins the stored definition's sha256. "+
+			"`idempotency_key` is REQUIRED and must come from the user or the task (for example a ticket id): the same key with the same workflow and inputs "+
+			"returns the same run, the same key with anything different is a conflict. The call is sent once and never retried; if its outcome is unknown "+
+			"(timeout, connection lost), check workflow_list_runs, and only call again with the SAME key. Returns the run's `run_id`, `state` and approved `sha256`. "+
+			"Requires workflow.exec. "+lifecycle,
+		[]mcp.ToolOption{
+			mcp.WithString("workflow", mcp.Required(), mcp.Description("The workflow's slug (its workflow hive record name).")),
+			mcp.WithString("idempotency_key", mcp.Required(), mcp.Description("A key the user chose for this start, at most 128 bytes, no control characters. Never invent a new one to retry a start whose outcome is unknown.")),
+			mcp.WithObject("inputs", mcp.Description("Optional. The run's inputs, by name. Every input the workflow declares is required.")),
+		}, handleStartRun)
+
+	register("workflow_list_runs", ReadonlyProfile,
+		"List the org's workflow runs, newest first, up to 50 per page. `state` filters by run state (for example approval for the runs waiting on a "+
+			"decision); pass the answer's cursor as `cursor` for the next page. Requires workflow.run.get.",
+		[]mcp.ToolOption{
+			mcp.WithString("state", mcp.Description("Optional. Only runs in this state.")),
+			mcp.WithString("cursor", mcp.Description("Optional. The cursor of the previous page.")),
+		}, handleListRuns)
+
+	register("workflow_get_run", ReadonlyProfile,
+		"Read one workflow run: its state, pending approval (with its approval_id and step) and ordered events. Requires workflow.run.get.",
+		[]mcp.ToolOption{
+			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
+		}, handleGetRun)
+
+	register("workflow_decide", Profile,
+		"Approve or deny a run's pending approval. HIGH IMPACT: approving lets the run go on to the actions after the approval step (for example isolating "+
+			"a device). Only send a decision the user made explicitly for this run and step: never decide on the user's behalf, and never approve to "+
+			"unblock a run you started. Read the run first (workflow_get_run) for its pending `approval_id` and `step`. Approval ids are single use; "+
+			"the call is sent once and never retried. Requires workflow.approve and workflow.run.get.",
+		[]mcp.ToolOption{
+			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
+			mcp.WithString("step", mcp.Required(), mcp.Description("The approval step's id.")),
+			mcp.WithString("approval_id", mcp.Required(), mcp.Description("The pending approval's id, from workflow_get_run.")),
+			mcp.WithString("decision", mcp.Required(), mcp.Enum("approve", "deny"), mcp.Description("The user's decision: approve or deny. There is no default.")),
+		}, handleDecide)
+
+	register("workflow_cancel_run", Profile,
+		"Cancel a workflow run. Its remaining steps do not run and its open approvals expire. A request a step already sent cannot be recalled: a write "+
+			"interrupted this way ends `unknown` and must be checked outside LimaCharlie. Cannot be undone; sent once, never retried. Requires workflow.cancel.",
+		[]mcp.ToolOption{
+			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
+		}, handleCancelRun)
+}
+
+// readOnly lists the tools that change nothing and whose gateway route needs only a read permission. The pure routes
+// that the gateway gates with workflow.set (catalog, validate, simulate, import) are classified as writes, like
+// investigate_compare: a read-only OAuth token or the read-only profile must not need workflow.set.
+var readOnly = map[string]bool{
+	"workflow_list_runs":   true,
+	"workflow_get_run":     true,
+	"workflow_list":        true,
+	"workflow_get":         true,
+	"workflow_policy_list": true,
+	"workflow_policy_get":  true,
+}
+
+func register(name, profile, description string, options []mcp.ToolOption, h tools.ToolHandler) {
+	opts := append([]mcp.ToolOption{mcp.WithDescription(description), mcp.WithReadOnlyHintAnnotation(readOnly[name])}, options...)
+	tools.RegisterWorkflowsTool(&tools.ToolRegistration{
+		Name:        name,
+		Description: description,
+		Profile:     profile,
+		RequiresOID: true,
+		Schema:      mcp.NewTool(name, opts...),
+		Handler:     h,
+	})
+}
+
+// fail is the tool error for a bad argument or a failed call.
+func fail(err error) (*mcp.CallToolResult, error) {
+	return tools.ErrorResult(err.Error()), nil
+}
+
+// failWrite is fail for a call with an effect: when the gateway or the connection could not say whether the
+// service took it, the error says so and how to find out, instead of inviting a blind retry.
+func failWrite(err error, check string) (*mcp.CallToolResult, error) {
+	var gw *gatewayError
+	if errors.As(err, &gw) && gw.Status < 500 && gw.Status != http.StatusRequestTimeout {
+		return fail(err)
+	}
+	return tools.ErrorResult(err.Error() + ". The outcome is unknown: do not repeat the call blindly; " + check), nil
+}
+
+func handleCatalog(ctx context.Context, _ map[string]interface{}) (*mcp.CallToolResult, error) {
+	out, err := do(ctx, call{method: http.MethodGet, suffix: "catalog"})
+	if err != nil {
+		return fail(err)
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleValidate(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	source, err := reqText(args, "source")
+	if err != nil {
+		return fail(err)
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "validate", body: map[string]interface{}{"source": source}})
+	if err != nil {
+		return fail(err)
+	}
+	if out["sha256"] != digest(source) {
+		return fail(errors.New("the workflow response does not match the supplied source"))
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleSimulate(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	source, err := reqText(args, "source")
+	if err != nil {
+		return fail(err)
+	}
+	body := map[string]interface{}{"source": source}
+	for _, name := range []string{"inputs", "mocks"} {
+		v, present, err := optObject(args, name)
+		if err != nil {
+			return fail(err)
+		}
+		if present {
+			body[name] = v
+		}
+	}
+	if mocks, ok := body["mocks"].(map[string]interface{}); ok {
+		for step, m := range mocks {
+			if _, ok := m.(map[string]interface{}); !ok {
+				return fail(fmt.Errorf("mocks.%s must be an object: the mocked output, or {\"decision\": \"approve\"|\"deny\"}", step))
+			}
+		}
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "simulate", body: body})
+	if err != nil {
+		return fail(err)
+	}
+	if out["sha256"] != digest(source) {
+		return fail(errors.New("the workflow response does not match the supplied source"))
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleImportStory(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	story, err := reqText(args, "story")
+	if err != nil {
+		return fail(err)
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "import/tines", body: map[string]interface{}{"story": story}})
+	if err != nil {
+		return fail(err)
+	}
+	compatible, ok := out["compatible"].(bool)
+	source, _ := out["source"].(string)
+	if !ok || (compatible && (source == "" || out["sha256"] != digest(source))) {
+		return fail(errors.New("the story import response has no verified result"))
+	}
+	if !compatible {
+		delete(out, "source")
+		delete(out, "sha256")
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleStartRun(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	name, err := reqWorkflowName(args, "workflow")
+	if err != nil {
+		return fail(err)
+	}
+	key, err := reqShort(args, "idempotency_key")
+	if err != nil {
+		return fail(err)
+	}
+	body := map[string]interface{}{"workflow": name, "idempotency_key": key}
+	inputs, present, err := optObject(args, "inputs")
+	if err != nil {
+		return fail(err)
+	}
+	if present {
+		body["inputs"] = inputs
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "runs", body: body})
+	if err == nil {
+		err = checkReceipt(out, "")
+	}
+	if err != nil {
+		return failWrite(err, "look for the run with workflow_list_runs, and only start it again with the SAME idempotency_key and inputs, which returns the run that was taken instead of starting a second one")
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleListRuns(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	body := map[string]interface{}{}
+	for _, name := range []string{"state", "cursor"} {
+		v, present, err := optShort(args, name)
+		if err != nil {
+			return fail(err)
+		}
+		if present {
+			body[name] = v
+		}
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "runs/search", body: body})
+	if err != nil {
+		return fail(err)
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleGetRun(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	id, err := reqID(args, "run_id")
+	if err != nil {
+		return fail(err)
+	}
+	out, err := do(ctx, call{method: http.MethodGet, suffix: "runs/" + url.PathEscape(id)})
+	if err != nil {
+		return fail(err)
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleDecide(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	id, err := reqID(args, "run_id")
+	if err != nil {
+		return fail(err)
+	}
+	step, err := reqShort(args, "step")
+	if err != nil {
+		return fail(err)
+	}
+	approval, err := reqID(args, "approval_id")
+	if err != nil {
+		return fail(err)
+	}
+	decision, _ := args["decision"].(string)
+	if decision != "approve" && decision != "deny" {
+		return fail(errors.New("decision is required and must be approve or deny: send only the decision the user made"))
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "runs/" + url.PathEscape(id) + "/decision",
+		body: map[string]interface{}{"step": step, "approval_id": approval, "decision": decision}})
+	if err == nil {
+		err = checkReceipt(out, id)
+	}
+	if err != nil {
+		return failWrite(err, "read the run with workflow_get_run to see whether the approval is still pending before deciding again")
+	}
+	return tools.SuccessResult(out), nil
+}
+
+func handleCancelRun(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	id, err := reqID(args, "run_id")
+	if err != nil {
+		return fail(err)
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "runs/" + url.PathEscape(id) + "/cancel"})
+	if err == nil {
+		err = checkReceipt(out, id)
+	}
+	if err != nil {
+		return failWrite(err, "read the run with workflow_get_run to see whether it was cancelled")
+	}
+	return tools.SuccessResult(out), nil
+}
+
+// A successful HTTP status alone does not confirm that a write was applied.
+func checkReceipt(out map[string]any, expectedID string) error {
+	id, err := reqID(out, "run_id")
+	state, _ := out["state"].(string)
+	if err != nil || state == "" || (expectedID != "" && id != expectedID) {
+		return errors.New("the gateway did not return a valid run receipt")
+	}
+	return nil
+}
+
+// reqText is a required, non-blank, valid UTF-8 string argument (a definition or an export).
+func reqText(args map[string]interface{}, name string) (string, error) {
+	s, ok := args[name].(string)
+	if !ok || !utf8.ValidString(s) || isBlank(s) {
+		return "", fmt.Errorf("%s is required and must be a non-empty string", name)
+	}
+	return s, nil
+}
+
+func isBlank(s string) bool {
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// shortOK is what the gateway accepts for a short string: 1 to 128 bytes of valid UTF-8 without control or format characters.
+func shortOK(s string) bool {
+	if s == "" || len(s) > maxShortString || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func reqShort(args map[string]interface{}, name string) (string, error) {
+	s, ok := args[name].(string)
+	if !ok || !shortOK(s) {
+		return "", fmt.Errorf("%s is required: a string of 1 to %d bytes without control characters", name, maxShortString)
+	}
+	return s, nil
+}
+
+func optShort(args map[string]interface{}, name string) (string, bool, error) {
+	v, present := args[name]
+	if !present || v == nil {
+		return "", false, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", false, fmt.Errorf("%s must be a string", name)
+	}
+	if s == "" {
+		return "", false, nil
+	}
+	if !shortOK(s) {
+		return "", false, fmt.Errorf("%s must be at most %d bytes without control characters", name, maxShortString)
+	}
+	return s, true, nil
+}
+
+func reqID(args map[string]interface{}, name string) (string, error) {
+	s, ok := args[name].(string)
+	if !ok || s == "." || s == ".." || !idRe.MatchString(s) {
+		return "", fmt.Errorf("%s is required: 1 to 128 letters, digits, '.', '_', ':' or '-'", name)
+	}
+	return s, nil
+}
+
+func reqWorkflowName(args map[string]interface{}, name string) (string, error) {
+	s, ok := args[name].(string)
+	if !ok || !workflowNameRe.MatchString(s) {
+		return "", fmt.Errorf("%s is required: a workflow slug (a lowercase letter, then up to 63 lowercase letters, digits, '_' or '-')", name)
+	}
+	return s, nil
+}
+
+func optObject(args map[string]interface{}, name string) (map[string]interface{}, bool, error) {
+	v, present := args[name]
+	if !present || v == nil {
+		return nil, false, nil
+	}
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		return nil, false, fmt.Errorf("%s must be an object", name)
+	}
+	return m, true, nil
+}
