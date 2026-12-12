@@ -16,8 +16,10 @@ import (
 
 // Profiles. Each is defined only while WORKFLOWS_ENABLED is on (tools.EnvWorkflows).
 const (
-	// Profile authors, tests and runs workflows: everything except writing policies.
+	// Profile authors, tests and runs workflows without policy writes or approval decisions.
 	Profile = "workflows"
+	// ApprovalProfile lets an approver inspect runs and make an explicit decision.
+	ApprovalProfile = "workflows_approval"
 	// ReadonlyProfile reads definitions, policies and runs.
 	ReadonlyProfile = "workflows_readonly"
 	// PolicyProfile reviews definitions and writes the policies that let them run.
@@ -108,7 +110,7 @@ func init() {
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
 		}, handleGetRun)
 
-	register("workflow_decide", Profile,
+	register("workflow_decide", ApprovalProfile,
 		"Approve or deny a run's pending approval. HIGH IMPACT: approving lets the run go on to the actions after the approval step (for example isolating "+
 			"a device). Only send a decision the user made explicitly for this run and step: never decide on the user's behalf, and never approve to "+
 			"unblock a run you started. Read the run first (workflow_get_run) for its pending `approval_id` and `step`. Approval ids are single use; "+

@@ -749,7 +749,7 @@ var ProfileDefinitions = map[string][]string{
 		"investigate_queue",
 	},
 	"workflows": {
-		// Workflows (WORKFLOWS_ENABLED): author, test, store and run workflows; decide approvals. No policy writes.
+		// Workflows (WORKFLOWS_ENABLED): author, test, store and run workflows. No approvals or policy writes.
 		"workflow_catalog",
 		"workflow_validate",
 		"workflow_simulate",
@@ -763,8 +763,12 @@ var ProfileDefinitions = map[string][]string{
 		"workflow_start_run",
 		"workflow_list_runs",
 		"workflow_get_run",
-		"workflow_decide",
 		"workflow_cancel_run",
+	},
+	"workflows_approval": {
+		"workflow_list_runs",
+		"workflow_get_run",
+		"workflow_decide",
 	},
 	"workflows_readonly": {
 		// Workflows reads: definitions, policies and runs.

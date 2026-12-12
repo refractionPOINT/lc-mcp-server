@@ -60,7 +60,7 @@ func (g *featureGate) enableForTest(caller string) {
 
 var (
 	investigationEngineGate = &featureGate{env: EnvInvestigationEngine, profiles: []string{"investigation_engine", "investigation_engine_readonly"}}
-	workflowsGate           = &featureGate{env: EnvWorkflows, profiles: []string{"workflows", "workflows_readonly", "workflows_policy"}}
+	workflowsGate           = &featureGate{env: EnvWorkflows, profiles: []string{"workflows", "workflows_readonly", "workflows_policy", "workflows_approval"}}
 	featureGates            = []*featureGate{investigationEngineGate, workflowsGate}
 )
 

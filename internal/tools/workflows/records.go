@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"unicode/utf8"
 
@@ -228,9 +229,8 @@ func handlePolicyGet(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	return tools.SuccessResult(out), nil
 }
 
-// Hive creates a missing record regardless of etag and compares a non-empty
-// etag on an existing record inside the transaction. A value outside its
-// generated etag format closes the race between guardReplace and a create.
+// Send a create-only precondition even after checking that a record is
+// absent. Otherwise a concurrent writer can be silently overwritten.
 func writeETag(etag string) string {
 	if etag == "" {
 		return "create-only: the record must not exist"
@@ -238,31 +238,34 @@ func writeETag(etag string) string {
 	return etag
 }
 
-// guardReplace refuses a write without an etag when the record exists, so a write only replaces a version the
-// caller read. A write with an etag is made conditional by the hive itself.
+// guardReplace checks the caller's intended operation against the current
+// revision. The etag also travels with the write for verification in Hive.
 func guardReplace(org *lc.Organization, hiveName, name, etag string) error {
-	if etag != "" {
-		return nil
-	}
-	_, err := hive.NewClient(org).GetMTD(lc.HiveArgs{HiveName: hiveName, PartitionKey: org.GetOID(), Key: name})
+	rec, err := hive.NewClient(org).GetMTD(lc.HiveArgs{HiveName: hiveName, PartitionKey: org.GetOID(), Key: name})
+	var rest lc.RESTError
 	switch {
-	case err == nil:
+	case errors.As(err, &rest) && (rest.StatusCode() == http.StatusBadRequest || rest.StatusCode() == http.StatusNotFound) && hive.IsRecordNotFound(err):
+		if etag != "" {
+			return fmt.Errorf("%s record %q was deleted since you read it; no replacement was written", hiveName, name)
+		}
+	case err != nil:
+		return fmt.Errorf("cannot verify %s record %q, so nothing was written", hiveName, name)
+	case etag == "":
 		return fmt.Errorf("%s record %q already exists: read it first and pass its etag to replace it", hiveName, name)
-	case hive.IsRecordNotFound(err):
-		return nil
-	default:
-		return fmt.Errorf("cannot check whether %s record %q exists, so nothing was written: %w", hiveName, name, err)
+	case rec == nil || rec.SysMtd.Etag != etag:
+		return fmt.Errorf("%s record %q changed since you read it; read it again", hiveName, name)
 	}
+	return nil
 }
 
 func optEtag(args map[string]interface{}) (string, error) {
 	v, present := args["etag"]
-	if !present || v == nil {
+	if !present {
 		return "", nil
 	}
 	s, ok := v.(string)
-	if !ok {
-		return "", errors.New("etag must be a string")
+	if !ok || s == "" {
+		return "", errors.New("etag must be a non-empty string when replacing a record")
 	}
 	return s, nil
 }

@@ -166,8 +166,9 @@ The server organizes tools into profiles for different use cases:
 | **email_security_readonly** | MailSec reads | Messages, coverage and history using mailsec.get; privileged diagnostics and raw EML excluded |
 | **investigation_engine** (off by default) | Investigation Engine plans and runs | Write investigation plan templates (saved as drafts), dry-run them on past alerts (which rule decided, where it disagreed with analysts, what the AI recommended), start, read and delete runs; available only when the server runs with `INVESTIGATION_ENGINE_ENABLED=true` (without it the profile is undefined, so `MCP_PROFILE=investigation_engine` is rejected at startup as an invalid profile); see [docs/INVESTIGATION-ENGINE.md](docs/INVESTIGATION-ENGINE.md) |
 | **investigation_engine_readonly** (off by default) | Investigation Engine reads | Authoring kit, operator catalog, plan validation, templates and runs |
-| **workflows** (off by default) | Workflows authoring and runs | Language catalog, validation, mocked simulation, story JSON import (draft only), store definitions, start, read, approve and cancel runs; no policy writes. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
+| **workflows** (off by default) | Workflows authoring and runs | Language catalog, validation, mocked simulation, story JSON import (draft only), store definitions, start, read and cancel runs. No approval decisions or policy writes. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
 | **workflows_readonly** (off by default) | Workflows reads | Definitions with their digests, policies and runs |
+| **workflows_approval** (off by default) | Workflow approvals | Inspect the run inbox and approve or deny pending steps |
 | **workflows_policy** (off by default) | Workflow policies | Review definitions and write the policies (pinned digest, triggers, identity, hosts, extensions) that let them run |
 | **all** | All profiles combined | Full platform access |
 
