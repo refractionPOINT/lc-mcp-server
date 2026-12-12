@@ -9,6 +9,10 @@ import (
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
+// casesExtension is the extension create_case goes through. The other case
+// tools call the cases service directly, not an extension request.
+const casesExtension = "ext-cases"
+
 func init() {
 	// Case lifecycle
 	RegisterCreateCase()
@@ -107,7 +111,7 @@ func RegisterCreateCase() {
 				}
 				resp, err := org.Cases().CreateCase(opts)
 				if err != nil {
-					return tools.ErrorResultf("failed to create case: %v", err), nil
+					return tools.ExtensionErrorResult(casesExtension, err, "failed to create case: %v", err), nil
 				}
 				return tools.SuccessResult(map[string]interface{}{"case": resp}), nil
 			}
@@ -130,8 +134,8 @@ func RegisterCreateCase() {
 			}
 
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-cases", "create_case", data, false); err != nil {
-				return tools.ErrorResultf("failed to create case: %v", err), nil
+			if err := org.ExtensionRequest(&resp, casesExtension, "create_case", data, false); err != nil {
+				return tools.ExtensionErrorResult(casesExtension, err, "failed to create case: %v", err), nil
 			}
 			return tools.SuccessResult(map[string]interface{}{"case": resp}), nil
 		},
