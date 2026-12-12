@@ -21,8 +21,6 @@ import (
 //     'extension_subscription:<oid>:<extension>'". The manager mints the
 //     extension's credential for the org from the org's subscription record, so
 //     a RECORD_NOT_FOUND as the direct cause means the org has no subscription.
-//     The same refusal is answered from the manager's not-subscribed cache, with
-//     the same text.
 //   - 401 {"error":"unauthorized: missing permission ext.request"}: the
 //     credentials in use lack ext.request on the org, which every extension
 //     request needs.
@@ -87,13 +85,16 @@ func DescribeExtensionError(extName string, err error) (string, bool) {
 	}
 	switch kind {
 	case ExtensionErrorNotSubscribed:
-		next := "Subscribe the organization to it"
+		// subscribe_to_extension is only in some tool profiles, so the next
+		// step always carries a fallback that works from any client.
+		next := "Ask an organization admin to subscribe the organization to it in the LimaCharlie web app"
 		if name != "" {
-			next = fmt.Sprintf("Call subscribe_to_extension with extension_name %q to add it", name)
+			next = fmt.Sprintf("Call subscribe_to_extension with extension_name %q to add it if that tool is available; "+
+				"otherwise ask an organization admin to subscribe the organization to %q in the LimaCharlie web app", name, name)
 		}
 		return fmt.Sprintf("The organization is not subscribed to %s, so this tool cannot be used in it yet. "+
-			"%s (subscribing needs the billing.ctrl and user.ctrl permissions on the organization, and some extensions are paid: "+
-			"check with the user first), then retry.", quoted, next), true
+			"%s. Subscribing needs the billing.ctrl and user.ctrl permissions on the organization, and some extensions are paid, "+
+			"so check with the user first. Then retry.", quoted, next), true
 	case ExtensionErrorMissingExtRequest:
 		return fmt.Sprintf("The credentials in use lack the ext.request permission on this organization, "+
 			"which every tool backed by an extension (here %s) needs. "+

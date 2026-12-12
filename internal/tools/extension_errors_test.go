@@ -179,8 +179,22 @@ func TestExtensionErrorResult(t *testing.T) {
 	got := text(ExtensionErrorResult("ext-vulnerability-reporting", notSubscribed, "failed to list hosts for CVE '%s': %v", "CVE-2024-0001", notSubscribed))
 	assert.Equal(t,
 		`The organization is not subscribed to the "ext-vulnerability-reporting" extension, so this tool cannot be used in it yet. `+
-			`Call subscribe_to_extension with extension_name "ext-vulnerability-reporting" to add it (subscribing needs the billing.ctrl and user.ctrl permissions on the organization, and some extensions are paid: check with the user first), then retry. `+
+			`Call subscribe_to_extension with extension_name "ext-vulnerability-reporting" to add it if that tool is available; `+
+			`otherwise ask an organization admin to subscribe the organization to "ext-vulnerability-reporting" in the LimaCharlie web app. `+
+			`Subscribing needs the billing.ctrl and user.ctrl permissions on the organization, and some extensions are paid, so check with the user first. Then retry. `+
 			`Details: failed to list hosts for CVE 'CVE-2024-0001': `+notSubscribed.Error(),
+		got)
+
+	// With no extension name to go on, the next step can't name the tool's
+	// argument, so it only gives the route that works from any client.
+	nameless := extensionRequestError(t, "ext-vulnerability-reporting", http.StatusBadRequest,
+		managerRefusal("lc_error_code:EXTENSION_REQUEST_ERROR - failed to generate jwt for extension: lc_error_code:RECORD_NOT_FOUND"))
+	got = text(ExtensionErrorResult("", nameless, "request failed: %v", nameless))
+	assert.Equal(t,
+		`The organization is not subscribed to the extension, so this tool cannot be used in it yet. `+
+			`Ask an organization admin to subscribe the organization to it in the LimaCharlie web app. `+
+			`Subscribing needs the billing.ctrl and user.ctrl permissions on the organization, and some extensions are paid, so check with the user first. Then retry. `+
+			`Details: request failed: `+nameless.Error(),
 		got)
 
 	missing := extensionRequestError(t, "ext-cases", http.StatusUnauthorized, `{"error":"unauthorized: missing permission ext.request"}`)

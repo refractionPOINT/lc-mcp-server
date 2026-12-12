@@ -13,7 +13,7 @@ const ExtensionRequestPathPrefix = "/v1/extension/request/"
 
 // ExtensionNotSubscribedBody is the gateway's 400 body for an extension request
 // to an extension the organization is not subscribed to: the extension
-// manager's refusal, passed through by the bridge as {"data","error","retry"}.
+// manager's refusal, passed through by the gateway as {"data","error","retry"}.
 func ExtensionNotSubscribedBody(oid, ext string) string {
 	return fmt.Sprintf(`{"data":null,"error":"lc_error_code:EXTENSION_REQUEST_ERROR - failed to generate jwt for extension %s: lc_error_code:RECORD_NOT_FOUND - record name 'extension_subscription:%s:%s'","retry":false}`, ext, oid, ext)
 }

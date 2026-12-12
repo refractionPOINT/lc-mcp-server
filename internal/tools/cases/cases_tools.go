@@ -111,7 +111,8 @@ func RegisterCreateCase() {
 				}
 				resp, err := org.Cases().CreateCase(opts)
 				if err != nil {
-					return tools.ExtensionErrorResult(casesExtension, err, "failed to create case: %v", err), nil
+					// The SDK already prefixes "failed to create case: ".
+					return tools.ExtensionErrorResult(casesExtension, err, "%v", err), nil
 				}
 				return tools.SuccessResult(map[string]interface{}{"case": resp}), nil
 			}
