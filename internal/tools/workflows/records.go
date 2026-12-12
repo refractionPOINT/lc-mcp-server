@@ -426,6 +426,16 @@ func handlePolicySet(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 		old = existing.Data
 	}
 	grants, revokes := policyChanges(old, data)
+	wasEnabled := existing != nil && existing.UsrMtd.Enabled
+	enabled := existing == nil || wasEnabled
+	if overrides.Enabled != nil {
+		enabled = *overrides.Enabled
+	}
+	if enabled && !wasEnabled {
+		grants = append(grants, "policy enabled")
+	} else if !enabled && wasEnabled {
+		revokes = append(revokes, "policy disabled")
+	}
 	warning, err := hive.SetRecord(org, hive.RecordWrite{
 		HiveName:  policyHive,
 		Key:       name,

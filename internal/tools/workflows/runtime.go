@@ -488,8 +488,31 @@ func traceMetadata(v interface{}) []interface{} {
 		}
 		kept := map[string]interface{}{}
 		for k, val := range m {
-			if traceFields[k] {
-				kept[k] = val
+			if !traceFields[k] {
+				continue
+			}
+			switch k {
+			case "duration_ms":
+				if n, ok := val.(float64); ok {
+					kept[k] = n
+				}
+			case "fields":
+				switch f := val.(type) {
+				case []any:
+					names := []string{}
+					for _, item := range f {
+						if name, ok := item.(string); ok {
+							names = append(names, name)
+						}
+					}
+					kept[k] = names
+				case map[string]any:
+					kept[k] = sortedKeys(f)
+				}
+			default:
+				if v, ok := val.(string); ok {
+					kept[k] = v
+				}
 			}
 		}
 		out = append(out, kept)
@@ -499,19 +522,29 @@ func traceMetadata(v interface{}) []interface{} {
 
 // redactSteps replaces each simulated step's output with the names of its fields.
 func redactSteps(out map[string]interface{}) {
-	steps, _ := out["steps"].([]interface{})
-	for _, row := range steps {
-		m, ok := row.(map[string]interface{})
+	for k := range out {
+		if k != "steps" && k != "state" && k != "sha256" && k != "issues" {
+			delete(out, k)
+		}
+	}
+	steps, _ := out["steps"].([]any)
+	for _, raw := range steps {
+		m, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		if o, present := m["output"]; present {
-			delete(m, "output")
-			if obj, ok := o.(map[string]interface{}); ok {
-				m["fields"] = sortedKeys(obj)
+		if obj, ok := m["output"].(map[string]any); ok {
+			names := []any{}
+			for _, key := range sortedKeys(obj) {
+				names = append(names, key)
 			}
+			m["fields"] = names
+		}
+		if id, ok := m["id"].(string); ok && m["step"] == nil {
+			m["step"] = id
 		}
 	}
+	out["steps"] = traceMetadata(steps)
 }
 
 func handleReplayRun(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {

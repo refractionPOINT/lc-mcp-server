@@ -45,8 +45,32 @@ func init() {
 
 // checkNoCredentials refuses, before anything is written, a source that names a credential or a policy field. Hive
 // refuses both too; failing here gives the author the reason without a round trip.
+func containsSecret(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, secretRefPrefix)
+	case map[string]any:
+		for k, item := range v {
+			if containsSecret(k) || containsSecret(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if containsSecret(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func checkNoCredentials(source string) error {
-	if strings.Contains(source, secretRefPrefix) {
+	var decoded any
+	if json.Unmarshal([]byte(source), &decoded) != nil {
+		decoded = source
+	}
+	if containsSecret(decoded) {
 		return fmt.Errorf("source must not reference %s<name>: credentials are bound only by the workflow_policy (identity, connections, webhook_secret)", secretRefPrefix)
 	}
 	var top map[string]json.RawMessage

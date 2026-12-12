@@ -245,7 +245,7 @@ func TestReplayOnlyReplaysTheRunsDigestAndRedactsOutputs(t *testing.T) {
 	g := newGateway(t)
 	g.reply("GET runs/r-1", 200, map[string]any{"run_id": "r-1", "state": "completed", "sha256": sum(source)})
 	g.reply("POST runs/r-1/replay", 200, map[string]any{"state": "completed", "sha256": sum(source), "issues": []any{},
-		"steps": []any{map[string]any{"id": "look", "state": "mocked", "output": map[string]any{"hostname": "private-host", "sid": "x"}}}})
+		"steps": []any{map[string]any{"id": "look", "state": "mocked", "raw_input": "private-host", "output": map[string]any{"hostname": "private-host", "sid": "x"}}}})
 
 	res, out := run(t, "workflow_replay_run", map[string]any{"run_id": "r-1", "mocks": map[string]any{"look": map[string]any{"hostname": "h"}}})
 	require.False(t, res.IsError, text(res))
@@ -294,7 +294,7 @@ func TestRunSearchFiltersAndTraceMetadata(t *testing.T) {
 	g := newGateway(t)
 	g.reply("POST runs/search", 200, map[string]any{"runs": []any{}})
 	g.reply("GET runs/r-1", 200, map[string]any{"run_id": "r-1", "state": "completed", "trace": []any{
-		map[string]any{"step": "look", "use": "sensor.get", "state": "completed", "duration_ms": 12, "fields": []any{"hostname"}, "output": map[string]any{"hostname": "private-host"}},
+		map[string]any{"step": "look", "use": "sensor.get", "state": "completed", "duration_ms": 12, "reason": map[string]any{"hidden": "private-host"}, "fields": map[string]any{"hostname": "private-host"}, "output": map[string]any{"hostname": "private-host"}},
 	}})
 	res, _ := run(t, "workflow_list_runs", map[string]any{"workflow": "inventory", "step": "look", "state": "completed"})
 	require.False(t, res.IsError, text(res))
@@ -321,4 +321,19 @@ func TestNewToolsKeepTheProfileSplit(t *testing.T) {
 		a, _ := tools.AnnotationFor(name)
 		assert.False(t, a.ReadOnly, name)
 	}
+}
+
+func TestWorkflowPolicyEnabledChange(t *testing.T) {
+	g := newGateway(t)
+	g.seed(policyHive, "inventory", map[string]any{"sha256": sum(src(1))}, "p1")
+	res, out := run(t, "workflow_policy_set", map[string]any{"name": "inventory", "sha256": sum(src(1)), "etag": "p1", "enabled": false})
+	require.False(t, res.IsError, text(res))
+	assert.Contains(t, out["revokes"], "policy disabled")
+	_, pol := run(t, "workflow_policy_get", map[string]any{"name": "inventory"})
+	res, out = run(t, "workflow_policy_set", map[string]any{"name": "inventory", "sha256": sum(src(1)), "etag": pol["etag"], "enabled": true})
+	require.False(t, res.IsError, text(res))
+	assert.Contains(t, out["grants"], "policy enabled")
+}
+func TestWorkflowEscapedSecret(t *testing.T) {
+	require.Error(t, checkNoCredentials(`{"with":[{"token":"hive\u003a\/\/secret\/test"}]}`))
 }
