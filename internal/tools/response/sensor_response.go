@@ -142,7 +142,7 @@ func RegisterMemoryDumpSensor() {
 
 			resp := lc.Dict{}
 			if err := org.ExtensionRequest(&resp, memoryDumpExtension, memoryDumpAction, memoryDumpData(sid), false); err != nil {
-				return tools.ErrorResultf("failed to trigger memory dump via %s (is the extension subscribed?): %v", memoryDumpExtension, err), nil
+				return tools.ExtensionErrorResult(memoryDumpExtension, err, "failed to trigger memory dump via %s: %v", memoryDumpExtension, err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{
