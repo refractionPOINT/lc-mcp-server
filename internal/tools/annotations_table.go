@@ -346,9 +346,11 @@ var toolAnnotations = map[string]Annotation{
 	"workflow_get_run":           read(),                  // GET runs/{id}
 	"workflow_decide":            destroy().Open(),        // POST runs/{id}/decision: approving releases real actions; approval ids are single use
 	"workflow_cancel_run":        destroy(),               // POST runs/{id}/cancel: terminal
+	"workflow_replay_run":        write().Idem(),          // POST runs/{id}/replay: offline re-simulation of the run's exact definition; nothing runs or is stored; gated by workflow.set
 	"workflow_list":              read(),                  // workflow hive listing
 	"workflow_get":               read(),                  // workflow hive record
 	"workflow_set":               destroy().Idem(),        // workflow hive write; replacing needs the etag; changes the digest so new runs stop until the policy is updated
+	"workflow_rollback":          destroy().Idem(),        // workflow hive write: restores a revision as the draft source; replacing needs the etag; never changes the policy
 	"workflow_delete":            destroy().Idem(),        // workflow hive delete
 	"workflow_policy_list":       read(),                  // workflow_policy hive listing
 	"workflow_policy_get":        read(),                  // workflow_policy hive record

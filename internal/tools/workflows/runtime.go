@@ -31,9 +31,10 @@ const lifecycle = "Workflow lifecycle (experimental): (1) workflow_catalog for t
 	"(2) write the definition as JSON text (schema 1, `inputs`, ordered `steps`); (3) workflow_validate until it is valid; " +
 	"(4) workflow_simulate with `mocks` for every remote action and approval: nothing runs, nothing is stored; " +
 	"(5) workflow_set stores the definition under its slug; a stored definition does NOT run: (6) a person with workflow_policy.set reviews it and " +
-	"writes its policy (workflow_policy_set) pinning the definition's exact sha256 and listing what it may reach; any later edit of the definition " +
-	"changes its sha256 and stops new runs until the policy is updated; (7) workflow_start_run with an idempotency_key the user chose. " +
-	"Nothing here publishes a policy, grants authority or approves a step on its own."
+	"writes its policy (workflow_policy_set) pinning the definition's exact sha256 and listing what it may reach (hosts, extensions, connections, " +
+	"triggers); a later edit is a draft kept beside the approved source (in revisions) and runs only once the policy pins its sha256; " +
+	"workflow_rollback restores a revision as a draft; (7) workflow_start_run with an idempotency_key the user chose; workflow_replay_run " +
+	"re-simulates a stored run offline. Nothing here publishes a policy, grants authority, promotes a revision or approves a step on its own."
 
 var (
 	// workflowNameRe is the slug of a workflow (legion_config_hive hives/def_workflow.go workflowNameRe).
@@ -48,8 +49,11 @@ const maxShortString = 128
 func init() {
 	register("workflow_catalog", Profile,
 		"Describe the workflow language this org's workflows service accepts: `schema` (the definition schema version), `inputs` (the input types), "+
-			"`actions` (per action its `use` name, `kind` control|read|write, a description and its `fields`), `limits` (steps, source_bytes, inputs_bytes) "+
-			"and `example` (a complete definition as JSON text). Call it first when writing a definition. Nothing runs and nothing is read from the org. "+
+			"`actions` (per action its `use` name, `kind` control|read|write, a description and its `fields`), `connectors` (per vendor action its `action`, "+
+			"`description`, `fields`, whether it is a `write` and its `host`), `capabilities` (the language features this service supports: expressions, "+
+			"revisions, triggers, foreach, subflow, on_error, http_options, connectors), `limits` (steps, source_bytes, inputs_bytes) "+
+			"and `example` (a complete definition as JSON text). Call it first when writing a definition, and use only what `capabilities` lists. "+
+			"Nothing runs and nothing is read from the org. "+
 			"Requires workflow.set. "+lifecycle,
 		nil, handleCatalog)
 
@@ -62,14 +66,15 @@ func init() {
 
 	register("workflow_simulate", Profile,
 		"Dry-run a workflow definition with mocked results. No real action runs, no secret is resolved, no wait sleeps and no run is stored. "+
-			"Every remote action needs a mock (its step id mapped to the output object it should return) and every approval a mock "+
+			"Every remote action needs a mock (its step id mapped to the output object it should return; for a foreach, each child action by "+
+			"`<step>.<index>`; a subflow by its step id) and every approval a mock "+
 			"(`{\"decision\": \"approve\"}` or `{\"decision\": \"deny\"}`); a step without one is `blocked`. Returns `state` (completed, blocked, denied or invalid), "+
 			"the `sha256` of the source, per step its `state` (mocked, skipped, completed, blocked or denied), `reason` and `output`, and `issues` "+
 			"(path, code, message) when the definition is invalid. Inputs and mocks may hold sensitive values: use synthetic data. Requires workflow.set. "+lifecycle,
 		[]mcp.ToolOption{
 			mcp.WithString("source", mcp.Required(), mcp.Description("The workflow definition as JSON text.")),
 			mcp.WithObject("inputs", mcp.Description("Optional. The run's inputs, by name; default {}.")),
-			mcp.WithObject("mocks", mcp.Description("Optional. Step id -> the mocked output object of a remote action, or {\"decision\": \"approve\"|\"deny\"} for an approval step; default {}.")),
+			mcp.WithObject("mocks", mcp.Description("Optional. Step id (or <foreach step>.<index>) -> the mocked output object of a remote action or subflow, or {\"decision\": \"approve\"|\"deny\"} for an approval step; default {}.")),
 		}, handleSimulate)
 
 	register("workflow_import_story", Profile,
@@ -98,17 +103,34 @@ func init() {
 
 	register("workflow_list_runs", ReadonlyProfile,
 		"List the org's workflow runs, newest first, up to 50 per page. `state` filters by run state (for example approval for the runs waiting on a "+
-			"decision); pass the answer's cursor as `cursor` for the next page. Requires workflow.run.get.",
+			"decision), `workflow` by workflow slug and `step` by a step id the run reached; pass the answer's cursor as `cursor` for the next page. "+
+			"Requires workflow.run.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("state", mcp.Description("Optional. Only runs in this state.")),
+			mcp.WithString("workflow", mcp.Description("Optional. Only runs of this workflow (its slug).")),
+			mcp.WithString("step", mcp.Description("Optional. Only runs that reached this step id.")),
 			mcp.WithString("cursor", mcp.Description("Optional. The cursor of the previous page.")),
 		}, handleListRuns)
 
 	register("workflow_get_run", ReadonlyProfile,
-		"Read one workflow run: its state, pending approval (with its approval_id and step) and ordered events. Requires workflow.run.get.",
+		"Read one workflow run: its state, pending approval (with its approval_id and step), ordered events and, when the service records it, "+
+			"`trace`: per executed step its `step`, `use`, `state`, `reason`, `duration_ms` and output `fields` (names only, never values). "+
+			"Requires workflow.run.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
 		}, handleGetRun)
+
+	register("workflow_replay_run", Profile,
+		"Replay a stored run OFFLINE, to debug it: the service re-simulates the run's exact approved definition (the sha256 it ran) with its stored "+
+			"inputs. Nothing runs, no secret is resolved and nothing is stored. Remote actions use `mocks` like workflow_simulate (a step without one is "+
+			"`blocked`). `source` is optional and only accepted when it is byte for byte the run's definition (same sha256): a replay never runs another "+
+			"version. Returns the simulation's `state`, `sha256` and per step its `state`, `reason` and the `fields` of its output; output values are "+
+			"redacted. Requires workflow.run.get and workflow.set.",
+		[]mcp.ToolOption{
+			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
+			mcp.WithObject("mocks", mcp.Description("Optional. Step id (or <foreach step>.<index>) -> mocked output object, or {\"decision\": \"approve\"|\"deny\"} for an approval step.")),
+			mcp.WithString("source", mcp.Description("Optional. The run's definition as JSON text; refused unless its sha256 is the run's.")),
+		}, handleReplayRun)
 
 	register("workflow_decide", ApprovalProfile,
 		"Approve or deny a run's pending approval. HIGH IMPACT: approving lets the run go on to the actions after the approval step (for example isolating "+
@@ -207,12 +229,8 @@ func handleSimulate(ctx context.Context, args map[string]interface{}) (*mcp.Call
 			body[name] = v
 		}
 	}
-	if mocks, ok := body["mocks"].(map[string]interface{}); ok {
-		for step, m := range mocks {
-			if _, ok := m.(map[string]interface{}); !ok {
-				return fail(fmt.Errorf("mocks.%s must be an object: the mocked output, or {\"decision\": \"approve\"|\"deny\"}", step))
-			}
-		}
+	if err := checkMocks(body["mocks"]); err != nil {
+		return fail(err)
 	}
 	out, err := do(ctx, call{method: http.MethodPost, suffix: "simulate", body: body})
 	if err != nil {
@@ -274,7 +292,7 @@ func handleStartRun(ctx context.Context, args map[string]interface{}) (*mcp.Call
 
 func handleListRuns(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 	body := map[string]interface{}{}
-	for _, name := range []string{"state", "cursor"} {
+	for _, name := range []string{"state", "cursor", "workflow", "step"} {
 		v, present, err := optShort(args, name)
 		if err != nil {
 			return fail(err)
@@ -298,6 +316,9 @@ func handleGetRun(ctx context.Context, args map[string]interface{}) (*mcp.CallTo
 	out, err := do(ctx, call{method: http.MethodGet, suffix: "runs/" + url.PathEscape(id)})
 	if err != nil {
 		return fail(err)
+	}
+	if trace, present := out["trace"]; present {
+		out["trace"] = traceMetadata(trace)
 	}
 	return tools.SuccessResult(out), nil
 }
@@ -343,6 +364,19 @@ func handleCancelRun(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 		return failWrite(err, "read the run with workflow_get_run to see whether it was cancelled")
 	}
 	return tools.SuccessResult(out), nil
+}
+
+func checkMocks(v interface{}) error {
+	mocks, ok := v.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	for step, m := range mocks {
+		if _, ok := m.(map[string]interface{}); !ok {
+			return fmt.Errorf("mocks.%s must be an object: the mocked output, or {\"decision\": \"approve\"|\"deny\"}", step)
+		}
+	}
+	return nil
 }
 
 // A successful HTTP status alone does not confirm that a write was applied.
@@ -438,4 +472,124 @@ func optObject(args map[string]interface{}, name string) (map[string]interface{}
 		return nil, false, fmt.Errorf("%s must be an object", name)
 	}
 	return m, true, nil
+}
+
+// traceFields are the metadata a trace entry may carry. Anything else (a value the service might add later) is
+// dropped, so a trace never relays step outputs.
+var traceFields = map[string]bool{"step": true, "use": true, "state": true, "reason": true, "duration_ms": true, "fields": true}
+
+func traceMetadata(v interface{}) []interface{} {
+	rows, _ := v.([]interface{})
+	out := make([]interface{}, 0, len(rows))
+	for _, row := range rows {
+		m, ok := row.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		kept := map[string]interface{}{}
+		for k, val := range m {
+			if !traceFields[k] {
+				continue
+			}
+			switch k {
+			case "duration_ms":
+				if n, ok := val.(float64); ok {
+					kept[k] = n
+				}
+			case "fields":
+				switch f := val.(type) {
+				case []any:
+					names := []string{}
+					for _, item := range f {
+						if name, ok := item.(string); ok {
+							names = append(names, name)
+						}
+					}
+					kept[k] = names
+				case map[string]any:
+					kept[k] = sortedKeys(f)
+				}
+			default:
+				if v, ok := val.(string); ok {
+					kept[k] = v
+				}
+			}
+		}
+		out = append(out, kept)
+	}
+	return out
+}
+
+// redactSteps replaces each simulated step's output with the names of its fields.
+func redactSteps(out map[string]interface{}) {
+	for k := range out {
+		if k != "steps" && k != "state" && k != "sha256" && k != "issues" {
+			delete(out, k)
+		}
+	}
+	steps, _ := out["steps"].([]any)
+	for _, raw := range steps {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if obj, ok := m["output"].(map[string]any); ok {
+			names := []any{}
+			for _, key := range sortedKeys(obj) {
+				names = append(names, key)
+			}
+			m["fields"] = names
+		}
+		if id, ok := m["id"].(string); ok && m["step"] == nil {
+			m["step"] = id
+		}
+	}
+	out["steps"] = traceMetadata(steps)
+}
+
+func handleReplayRun(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	id, err := reqID(args, "run_id")
+	if err != nil {
+		return fail(err)
+	}
+	body := map[string]interface{}{}
+	mocks, present, err := optObject(args, "mocks")
+	if err != nil {
+		return fail(err)
+	}
+	if present {
+		if err := checkMocks(mocks); err != nil {
+			return fail(err)
+		}
+		body["mocks"] = mocks
+	}
+	source := ""
+	if v, present := args["source"]; present && v != nil {
+		if source, err = reqText(args, "source"); err != nil {
+			return fail(err)
+		}
+		body["source"] = source
+	}
+	// The run's own digest is what may be replayed: read it first, so another definition is refused here and the
+	// answer is checked against it.
+	r, err := do(ctx, call{method: http.MethodGet, suffix: "runs/" + url.PathEscape(id)})
+	if err != nil {
+		return fail(err)
+	}
+	approved, _ := r["sha256"].(string)
+	if !sha256Re.MatchString(approved) {
+		return fail(errors.New("the run has no approved sha256 to replay"))
+	}
+	if source != "" && digest(source) != approved {
+		return fail(fmt.Errorf("source has sha256 %s but run %s ran %s: a replay only re-simulates the exact definition the run used", digest(source), id, approved))
+	}
+	out, err := do(ctx, call{method: http.MethodPost, suffix: "runs/" + url.PathEscape(id) + "/replay", body: body})
+	if err != nil {
+		return fail(err)
+	}
+	if out["sha256"] != approved {
+		return fail(errors.New("the replay response does not match the run's approved definition"))
+	}
+	redactSteps(out)
+	return tools.SuccessResult(out), nil
 }

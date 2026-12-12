@@ -40,7 +40,8 @@ func digest(source string) string {
 func init() {
 	register("workflow_list", ReadonlyProfile,
 		"List the org's stored workflow definitions (the `workflow` hive), one page at a time: per workflow its enabled state, tags, comment, system "+
-			"metadata and, in `data`, the `sha256` and `source_bytes` of its definition. `include_source` adds the definition text. Requires workflow.get.",
+			"metadata and, in `data`, the `sha256` and `source_bytes` of its definition and the sha256 of each kept revision. `include_source` adds the "+
+			"definition text. Requires workflow.get.",
 		[]mcp.ToolOption{
 			mcp.WithBoolean("include_source", mcp.Description("Optional. Include each definition's source text (large).")),
 			mcp.WithBoolean("metadata_only", mcp.Description("Optional. Only the metadata, without sha256 or source.")),
@@ -49,17 +50,22 @@ func init() {
 
 	register("workflow_get", ReadonlyProfile,
 		"Read one stored workflow definition: its `source` text exactly as stored, the `sha256` of that text (what its policy must pin to run it), "+
-			"`source_bytes`, enabled state, tags, comment and `etag` (pass it to workflow_set to replace this version). Requires workflow.get.",
+			"`source_bytes`, `revisions` (up to 10 earlier sources kept byte for byte, newest first, each with its `sha256`: the policy may approve any one "+
+			"of source and revisions, and that one is what runs), enabled state, tags, comment and `etag` (pass it to workflow_set or workflow_rollback "+
+			"to replace this version). Requires workflow.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("name", mcp.Required(), mcp.Description("The workflow's slug.")),
 		}, handleGet)
 
 	register("workflow_set", Profile,
 		"Store a workflow definition under its slug in the `workflow` hive. The `source` text is stored byte for byte. This never creates, "+
-			"updates or approves a policy: a new definition does not run until a person with workflow_policy.set writes a policy pinning its sha256, "+
-			"and replacing a definition changes its sha256, so new runs stop until the policy is updated (runs already going keep their definition). "+
+			"updates or approves a policy: a new definition does not run until a person with workflow_policy.set writes a policy pinning its sha256. "+
+			"Replacing saves a DRAFT: the previous source moves into `revisions` (at most 10, 512 KiB in all, deduplicated by digest; the oldest revision "+
+			"the policy does not approve is evicted first, and the approved source is never dropped), so the source the policy approves keeps running "+
+			"until a policy writer pins the new sha256. Nothing is promoted on its own. The source must not name a credential (hive://secret/...) or a policy field. "+
 			"Creating needs no etag; replacing an existing definition REQUIRES `etag` from workflow_get, so an edit never overwrites a version you did not read. "+
-			"Validate and simulate first. Returns the stored `sha256`. Requires workflow.set (and workflow.get to check whether the record exists). "+lifecycle,
+			"Validate and simulate first. Returns the stored `sha256`, the kept `revisions` and, when you can read the policy, which source it approves. "+
+			"Requires workflow.set (and workflow.get to read the record it replaces). "+lifecycle,
 		[]mcp.ToolOption{
 			mcp.WithString("name", mcp.Required(), mcp.Description("The workflow's slug: a lowercase letter, then up to 63 lowercase letters, digits, '_' or '-'.")),
 			mcp.WithString("source", mcp.Required(), mcp.Description("The definition as JSON text (schema 1), at most 128 KiB. Stored exactly as given.")),
@@ -76,14 +82,15 @@ func init() {
 
 	register("workflow_policy_list", ReadonlyProfile,
 		"List the org's workflow policies (the `workflow_policy` hive), one page at a time: per workflow the pinned `sha256`, `allow_manual`, `dr_rules`, "+
-			"`identity`, `http_hosts` and `extensions`. Requires workflow_policy.get.",
+			"`allow_schedule`, `allow_subflow`, `identity`, `webhook_secret`, `connections`, `http_hosts` and `extensions`. Requires workflow_policy.get.",
 		[]mcp.ToolOption{
 			mcp.WithBoolean("metadata_only", mcp.Description("Optional. Only the metadata, without the policy fields.")),
 			hive.WithListPagingParams(),
 		}, handlePolicyList)
 
 	register("workflow_policy_get", ReadonlyProfile,
-		"Read one workflow's policy: the pinned `sha256`, `allow_manual`, `dr_rules`, `identity`, `http_hosts`, `extensions`, enabled state and `etag`. "+
+		"Read one workflow's policy: the pinned `sha256`, `allow_manual`, `allow_schedule`, `allow_subflow`, `dr_rules`, `identity`, `webhook_secret`, "+
+			"`connections` (secret references only, never their values), `http_hosts`, `extensions`, enabled state and `etag`. "+
 			"Requires workflow_policy.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("name", mcp.Required(), mcp.Description("The workflow's slug (the policy has the same name).")),
@@ -94,9 +101,12 @@ func init() {
 			"with, the hosts and extension actions it may reach). Only write a policy the user reviewed and explicitly asked for, with the values they gave: "+
 			"never to make a workflow you wrote runnable on your own. The policy is written exactly as given: every field not given is denied, nothing is "+
 			"derived from the definition, and `sha256` must be stated (from workflow_get or workflow_validate of the definition the user reviewed); the "+
-			"workflow runs only while its stored source has that digest. Creating needs no etag; replacing REQUIRES `etag` from workflow_policy_get. "+
-			"Returns whether `sha256` matches the definition stored now (`matches_stored_source`, informational). "+
-			"Requires workflow_policy.set (and workflow_policy.get; binding an identity also needs access to that secret).",
+			"workflow runs only while its stored source or one of its kept revisions has that digest. A replacement drops every field it does not restate, "+
+			"including connections and webhook_secret. Creating needs no etag; replacing REQUIRES `etag` from workflow_policy_get. "+
+			"Returns `grants` (each authority this write adds over the stored policy: show it to the user), `revokes`, and whether `sha256` matches "+
+			"the stored source or a revision (`matches_stored_source`, `matches_revision`, informational). "+
+			"Requires workflow_policy.set (and workflow_policy.get). Any write that grants more while identity, webhook_secret or connections reference "+
+			"secrets also needs read access to each of those secrets; Hive refuses it otherwise.",
 		[]mcp.ToolOption{
 			mcp.WithString("name", mcp.Required(), mcp.Description("The workflow's slug.")),
 			mcp.WithString("sha256", mcp.Required(), mcp.Description("Lowercase hex SHA-256 of the exact definition this policy approves.")),
@@ -105,6 +115,14 @@ func init() {
 			mcp.WithString("identity", mcp.Description("Optional. hive://secret/<name>: the secret holding the API key the workflow runs with. Absent, it has no identity.")),
 			mcp.WithArray("http_hosts", mcp.WithStringItems(), mcp.Description("Optional. The literal lowercase DNS hostnames it may send HTTPS requests to. No wildcards, IPs, ports or schemes.")),
 			mcp.WithArray("extensions", mcp.WithStringItems(), mcp.Description("Optional. The `<extension>/<action>` pairs it may call.")),
+			mcp.WithBoolean("allow_schedule", mcp.Description("Optional. Let the schedule trigger of the approved source start it. Default false.")),
+			mcp.WithBoolean("allow_subflow", mcp.Description("Optional. Let other workflows start it as a subflow. Default false.")),
+			mcp.WithString("webhook_secret", mcp.Description("Optional. hive://secret/<name>: the key that signs webhook starts. The approved source's webhook trigger starts nothing without it.")),
+			mcp.WithObject("connections", mcp.Description("Optional. At most 16 named credentials its HTTP and connector steps may use (`connection: <name>`): "+
+				"<name> -> {host, secret, kind, header?, token_url?}. host is the one host the secret is sent to and must be in http_hosts; secret is "+
+				"hive://secret/<name>; kind is bearer (the secret holds the raw token), basic (user:password), api_key (the raw key, sent in `header`, "+
+				"required for api_key only) or oauth2 (JSON {client_id, client_secret, refresh_token}, exchanged at `token_url`, an absolute https URL "+
+				"whose host is in http_hosts, required for oauth2 only).")),
 			mcp.WithString("etag", mcp.Description("Required to replace an existing policy: the etag workflow_policy_get returned. Omit to create.")),
 			hive.WithMetadataOverrideParams(),
 		}, handlePolicySet)
@@ -131,6 +149,13 @@ func sourceSummary(includeSource bool) func(map[string]interface{}) map[string]i
 		out := map[string]interface{}{"sha256": digest(source), "source_bytes": len(source)}
 		if includeSource {
 			out["source"] = source
+		}
+		if revs := storedRevisions(data); len(revs) > 0 {
+			digests := make([]string, 0, len(revs))
+			for _, r := range revs {
+				digests = append(digests, digest(r))
+			}
+			out["revisions"] = digests
 		}
 		return out
 	}
@@ -208,6 +233,12 @@ func handleGet(ctx context.Context, args map[string]interface{}) (*mcp.CallToolR
 	out["source"] = source
 	out["sha256"] = digest(source)
 	out["source_bytes"] = len(source)
+	revs := storedRevisions(rec.Data)
+	listed := revisionSummary(revs)
+	for i, r := range revs {
+		listed[i]["source"] = r
+	}
+	out["revisions"] = listed
 	return tools.SuccessResult(out), nil
 }
 
@@ -239,23 +270,25 @@ func writeETag(etag string) string {
 }
 
 // guardReplace checks the caller's intended operation against the current
-// revision. The etag also travels with the write for verification in Hive.
-func guardReplace(org *lc.Organization, hiveName, name, etag string) error {
-	rec, err := hive.NewClient(org).GetMTD(lc.HiveArgs{HiveName: hiveName, PartitionKey: org.GetOID(), Key: name})
+// revision and returns that revision (nil when the record does not exist). The
+// etag also travels with the write for verification in Hive.
+func guardReplace(org *lc.Organization, hiveName, name, etag string) (*lc.HiveData, error) {
+	rec, err := hive.NewClient(org).Get(lc.HiveArgs{HiveName: hiveName, PartitionKey: org.GetOID(), Key: name})
 	var rest lc.RESTError
 	switch {
 	case errors.As(err, &rest) && (rest.StatusCode() == http.StatusBadRequest || rest.StatusCode() == http.StatusNotFound) && hive.IsRecordNotFound(err):
 		if etag != "" {
-			return fmt.Errorf("%s record %q was deleted since you read it; no replacement was written", hiveName, name)
+			return nil, fmt.Errorf("%s record %q was deleted since you read it; no replacement was written", hiveName, name)
 		}
+		return nil, nil
 	case err != nil:
-		return fmt.Errorf("cannot verify %s record %q, so nothing was written", hiveName, name)
+		return nil, fmt.Errorf("cannot verify %s record %q, so nothing was written", hiveName, name)
 	case etag == "":
-		return fmt.Errorf("%s record %q already exists: read it first and pass its etag to replace it", hiveName, name)
+		return nil, fmt.Errorf("%s record %q already exists: read it first and pass its etag to replace it", hiveName, name)
 	case rec == nil || rec.SysMtd.Etag != etag:
-		return fmt.Errorf("%s record %q changed since you read it; read it again", hiveName, name)
+		return nil, fmt.Errorf("%s record %q changed since you read it; read it again", hiveName, name)
 	}
-	return nil
+	return rec, nil
 }
 
 func optEtag(args map[string]interface{}) (string, error) {
@@ -282,6 +315,9 @@ func handleSet(ctx context.Context, args map[string]interface{}) (*mcp.CallToolR
 	if len(source) > maxSourceBytes {
 		return fail(fmt.Errorf("source is %d bytes, over the %d byte limit", len(source), maxSourceBytes))
 	}
+	if err := checkNoCredentials(source); err != nil {
+		return fail(err)
+	}
 	etag, err := optEtag(args)
 	if err != nil {
 		return fail(err)
@@ -294,25 +330,44 @@ func handleSet(ctx context.Context, args map[string]interface{}) (*mcp.CallToolR
 	if err != nil {
 		return fail(fmt.Errorf("cannot get organization: %w", err))
 	}
-	if err := guardReplace(org, workflowHive, name, etag); err != nil {
+	existing, err := guardReplace(org, workflowHive, name, etag)
+	if err != nil {
 		return fail(err)
+	}
+	data := lc.Dict{"source": source}
+	out := map[string]interface{}{
+		"name":         name,
+		"sha256":       digest(source),
+		"source_bytes": len(source),
+		"replaced":     existing != nil,
+		"note":         "Stored only. It runs once its workflow_policy record pins this sha256; no policy was written or changed.",
+	}
+	if existing != nil {
+		// A replace keeps the earlier sources as revisions, so the source the policy approves keeps running while
+		// this one waits for review. The list is always written explicitly, which makes Hive refuse a write that
+		// would drop the approved source.
+		approved, approvedKnown := approvedDigest(org, name)
+		previous, _ := existing.Data["source"].(string)
+		revs, evicted, err := keepRevisions(source, append([]string{previous}, storedRevisions(existing.Data)...), approved, approvedKnown)
+		if err != nil {
+			return fail(err)
+		}
+		data["revisions"] = revs
+		out["revisions"] = revisionSummary(revs)
+		if len(evicted) > 0 {
+			out["evicted_revisions"] = evicted
+		}
+		describeApproval(out, approved, approvedKnown, source, revs)
 	}
 	warning, err := hive.SetRecord(org, hive.RecordWrite{
 		HiveName:  workflowHive,
 		Key:       name,
-		Data:      lc.Dict{"source": source},
+		Data:      data,
 		Overrides: overrides,
 		ETag:      writeETag(etag),
 	})
 	if err != nil {
 		return fail(fmt.Errorf("failed to store workflow %q: %w", name, err))
-	}
-	out := map[string]interface{}{
-		"name":         name,
-		"sha256":       digest(source),
-		"source_bytes": len(source),
-		"replaced":     etag != "",
-		"note":         "Stored only. It runs once its workflow_policy record pins this sha256; no policy was written or changed.",
 	}
 	if warning != "" {
 		out["warning"] = warning
@@ -346,37 +401,9 @@ func handlePolicySet(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	if err != nil {
 		return fail(err)
 	}
-	sum, _ := args["sha256"].(string)
-	if !sha256Re.MatchString(sum) {
-		return fail(errors.New("sha256 is required: the lowercase hex SHA-256 (64 characters) of the exact definition the user approved"))
-	}
-	data := lc.Dict{"sha256": sum}
-	if v, present := args["allow_manual"]; present && v != nil {
-		b, ok := v.(bool)
-		if !ok {
-			return fail(errors.New("allow_manual must be a boolean"))
-		}
-		if b {
-			data["allow_manual"] = true
-		}
-	}
-	for _, field := range []string{"dr_rules", "http_hosts", "extensions"} {
-		list, present, err := stringList(args, field)
-		if err != nil {
-			return fail(err)
-		}
-		if present && len(list) > 0 {
-			data[field] = list
-		}
-	}
-	if v, present := args["identity"]; present && v != nil {
-		s, ok := v.(string)
-		if !ok {
-			return fail(errors.New("identity must be a string: hive://secret/<name>"))
-		}
-		if s != "" {
-			data["identity"] = s
-		}
+	data, err := parsePolicy(args)
+	if err != nil {
+		return fail(err)
 	}
 	etag, err := optEtag(args)
 	if err != nil {
@@ -390,8 +417,24 @@ func handlePolicySet(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	if err != nil {
 		return fail(fmt.Errorf("cannot get organization: %w", err))
 	}
-	if err := guardReplace(org, policyHive, name, etag); err != nil {
+	existing, err := guardReplace(org, policyHive, name, etag)
+	if err != nil {
 		return fail(err)
+	}
+	var old map[string]interface{}
+	if existing != nil {
+		old = existing.Data
+	}
+	grants, revokes := policyChanges(old, data)
+	wasEnabled := existing != nil && existing.UsrMtd.Enabled
+	enabled := existing == nil || wasEnabled
+	if overrides.Enabled != nil {
+		enabled = *overrides.Enabled
+	}
+	if enabled && !wasEnabled {
+		grants = append(grants, "policy enabled")
+	} else if !enabled && wasEnabled {
+		revokes = append(revokes, "policy disabled")
 	}
 	warning, err := hive.SetRecord(org, hive.RecordWrite{
 		HiveName:  policyHive,
@@ -403,7 +446,8 @@ func handlePolicySet(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	if err != nil {
 		return fail(fmt.Errorf("failed to store the policy of workflow %q: %w", name, err))
 	}
-	out := map[string]interface{}{"name": name, "policy": data, "replaced": etag != ""}
+	sum := data["sha256"].(string)
+	out := map[string]interface{}{"name": name, "policy": data, "replaced": existing != nil, "grants": grants, "revokes": revokes}
 	if warning != "" {
 		out["warning"] = warning
 	}
@@ -414,6 +458,13 @@ func handlePolicySet(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	case err == nil:
 		source, _ := rec.Data["source"].(string)
 		out["matches_stored_source"] = digest(source) == sum
+		matchesRevision := false
+		for _, r := range storedRevisions(rec.Data) {
+			if digest(r) == sum {
+				matchesRevision = true
+			}
+		}
+		out["matches_revision"] = matchesRevision
 	case hive.IsRecordNotFound(err):
 		out["matches_stored_source"] = false
 		out["source_check"] = "no workflow definition is stored under this name yet"

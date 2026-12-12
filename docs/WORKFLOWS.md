@@ -16,50 +16,112 @@ the `workflow` and `workflow_policy` Hive types.
 
 A workflow is two records with the same slug (`^[a-z][a-z0-9_-]{0,63}$`):
 
-- `workflow/<slug>`: `{"source": "<the definition as JSON text>"}`. The text is stored byte for byte.
+- `workflow/<slug>`: `{"source": "<the definition as JSON text>", "revisions": ["<earlier source>", ...]}`. Every text
+  is stored byte for byte. `revisions` keeps up to 10 earlier sources, newest first, 512 KiB in all.
 - `workflow_policy/<slug>`: what the workflow may do, and the lowercase hex SHA-256 of the exact source it approves.
-  Everything absent is denied: who may start it (`allow_manual`, `dr_rules`), the identity whose key it runs with
-  (`identity`, a `hive://secret/<name>`), and the HTTPS hosts and extension actions it may reach.
+  Everything absent is denied: who and what may start it (`allow_manual`, `dr_rules`, `allow_schedule`,
+  `allow_subflow`, `webhook_secret`), the identity whose key it runs with (`identity`, a `hive://secret/<name>`), the
+  HTTPS hosts and extension actions it may reach, and the named credentials its HTTP and connector steps may use
+  (`connections`).
 
 They have separate permissions on purpose: writing a definition does not let a workflow run. A workflow starts only
-while its policy is enabled and pins the digest of the stored source, so any edit of the definition stops new runs
-until a policy writer approves the new digest. The tools keep that split:
+while its policy is enabled and pins the digest of the stored source or of one of its revisions; the engine runs
+exactly that one. The tools keep that split:
 
 - `workflow_set` never writes, updates or derives a policy. `workflow_policy_set` never computes the digest: the caller
   states it, from `workflow_get` or `workflow_validate` of the definition the user reviewed, and the policy is written
   exactly as given.
 - Neither replaces an existing record unless the caller passes the `etag` of the version it read; a stale etag is
   refused by Hive.
+- The source never names a credential: `hive://secret/...` and the policy's own fields at the top of a source are
+  refused. Credentials are bound only by the policy.
 - The `workflows` profile cannot decide approvals. Use `workflows_approval` to list runs, inspect a pending step and explicitly approve or deny it. This profile cannot start runs.
 - Profiles control tool discovery. To enforce separate approvers, give `workflow.approve` only to a separate identity with `workflow.run.get`. The `all` profile includes both tools and the API checks the caller's permissions on each request.
 - The `workflows` profile has no policy writes. The `workflows_policy` profile can review definitions and write policies,
   but cannot store definitions, start runs or decide approvals.
 
+## Drafts, revisions and rollback
+
+A replace with `workflow_set` saves a **draft**. The previous source moves into `revisions` (deduplicated by digest;
+the new source never repeats as a revision), so the source the policy approves keeps running until a policy writer
+pins the new `sha256`. When the list is over 10 entries or 512 KiB, the oldest revision the policy does not approve
+is evicted and reported in `evicted_revisions`. The approved source is never dropped: if it cannot fit beside the new
+source, nothing is written. The tools always write `revisions` explicitly, so Hive also refuses (checking the policy
+itself) a write that would drop the approved source, including when the author cannot read the policy. When the
+author can read the policy, the answer says which stored source it approves (`approved_sha256`, `approval`).
+
+`workflow_rollback` restores a revision as the source, again as a draft: the current source moves into `revisions`
+and no policy is read for authority, written or changed. The restored source runs only while the policy pins its
+`sha256`. Nothing is ever promoted or activated on its own.
+
+## Policy grants
+
+`workflow_policy_set` writes the whole policy exactly as given; a replacement drops every field it does not restate.
+It returns `grants` (each authority the write adds over the stored policy: a new digest, a trigger turned on, a new
+host, extension, rule, identity, webhook secret or connection) and `revokes`. Show `grants` to the user.
+
+- `allow_schedule` lets the schedule trigger in the approved source (`"triggers": {"schedule": {...}}`) start it.
+  `allow_subflow` lets other workflows start it as a subflow. `webhook_secret` (`hive://secret/<name>`) is the key
+  that signs webhook starts; the source's `"triggers": {"webhook": true}` starts nothing without it.
+- `connections` (at most 16): `<name>: {host, secret, kind, header?, token_url?}`. The secret is sent only to `host`,
+  which must be in `http_hosts`. `kind` says what the secret holds: `bearer` (the raw token), `basic`
+  (`user:password`), `api_key` (the raw key, sent in `header`, required for `api_key` only) or `oauth2` (JSON
+  `{client_id, client_secret, refresh_token}`, exchanged at `token_url`, an absolute https URL whose host is in
+  `http_hosts`, required for `oauth2` only). Steps name a connection by `name`; they never see the secret.
+- Hosts are literal lowercase public DNS names: no scheme, port, IP or wildcard, and no private-network names.
+- Hive checks that the writer can read every secret the policy references whenever a write grants more than the
+  stored policy (a new digest, trigger, reach, identity, webhook secret or connection). A write that only narrows
+  never needs it.
+
+## Replay and run search
+
+`workflow_replay_run` re-simulates a stored run **offline**: the service reads the run's stored inputs and replays the
+exact definition the run used (its approved `sha256`), with `mocks` for remote actions like `workflow_simulate`.
+Nothing runs, no secret is resolved and nothing is stored. A `source` is accepted only when it is byte for byte the
+run's definition; the tool refuses any other before calling the service and checks the answer's digest. Step output
+values are redacted: each step returns the names of its output `fields`. It needs `workflow.run.get` and
+`workflow.set`.
+
+`workflow_list_runs` also filters by `workflow` (slug) and `step` (a step id the run reached). `workflow_get_run`
+returns `trace` when the service records it: per executed step its `step`, `use`, `state`, `reason`, `duration_ms`
+and output `fields`, never values (the tool drops anything else).
+
+## Webhooks
+
+A workflow whose approved source declares `"triggers": {"webhook": true}` and whose policy sets `webhook_secret` can
+be started by an external system with `POST /v1/workflows/{oid}/hooks/{workflow}`. That route takes no LimaCharlie
+credential, so there is no MCP tool for it. The caller sends the run's inputs as an `application/json` object of at
+most 64 KiB and the headers `X-Workflow-Timestamp` (Unix seconds, within 5 minutes), `X-Workflow-Id` (1 to 128
+letters, digits, `_` or `-`, such as a slug or UUID, naming the delivery) and `X-Workflow-Signature`: the lowercase hex HMAC-SHA256, keyed with
+the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw body`. The answer is a run receipt.
+
 ## Tools
 
 | Tool | Does | Permissions | Profiles |
 |------|------|-------------|----------|
-| `workflow_catalog` | The language: input types, actions (`use`, `kind` control/read/write, fields), limits and an example definition. Pure | `workflow.set` | workflows |
+| `workflow_catalog` | The language: input types, actions (`use`, `kind` control/read/write, fields), vendor `connectors`, `capabilities`, limits and an example definition. Pure | `workflow.set` | workflows |
 | `workflow_validate` | Checks a definition; returns its `sha256` and step count. Pure | `workflow.set` | workflows, workflows_policy |
-| `workflow_simulate` | Dry run with `mocks` (step id to mocked output, or `{"decision": "approve"\|"deny"}` for an approval). No real action, secret, sleep or stored run; a step without a mock is `blocked`. Returns the state, per step results and `issues` | `workflow.set` | workflows |
+| `workflow_simulate` | Dry run with `mocks` (step id to mocked output, `<foreach step>.<index>` for a foreach item, the step id for a subflow, or `{"decision": "approve"\|"deny"}` for an approval). No real action, secret, sleep or stored run; a step without a mock is `blocked`. Returns the state, per step results and `issues` | `workflow.set` | workflows |
 | `workflow_import_story` | Import story JSON: converts an exported automation story into a **draft** definition. Returns `compatible`, `source` and `sha256` only when everything converts, and `issues`. Stores, publishes and runs nothing | `workflow.set` | workflows |
 | `workflow_start_run` | Starts a run of a stored workflow. **High impact**: the run performs real actions. `idempotency_key` is required and comes from the user; sent once, never retried | `workflow.exec` | workflows |
-| `workflow_list_runs` | Runs, newest first, 50 per page; `state`, `cursor` | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
-| `workflow_get_run` | One run: state, pending approval, ordered events | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
+| `workflow_list_runs` | Runs, newest first, 50 per page; `state`, `workflow`, `step`, `cursor` | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
+| `workflow_get_run` | One run: state, pending approval, ordered events, metadata-only `trace` | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
+| `workflow_replay_run` | Offline re-simulation of a stored run's exact definition with its stored inputs and `mocks`; outputs redacted to field names | `workflow.run.get`, `workflow.set` | workflows |
 | `workflow_decide` | Approves or denies a pending approval. **High impact**; the decision has no default and must be the user's. Sent once | `workflow.approve`, `workflow.run.get` | workflows_approval |
 | `workflow_cancel_run` | Cancels a run. Terminal; sent once | `workflow.cancel` | workflows |
 | `workflow_list`, `workflow_get` | Stored definitions with the `sha256` and size of each source (`include_source` adds the text); one definition with its source, digest and `etag` | `workflow.get` | workflows, workflows_readonly, workflows_policy |
-| `workflow_set` | Stores a definition. Replacing needs `etag`. Returns the stored `sha256` | `workflow.set`, `workflow.get` | workflows |
+| `workflow_set` | Stores a definition. Replacing needs `etag` and saves a draft that keeps earlier sources in `revisions`. Returns the stored `sha256` and the revisions | `workflow.set`, `workflow.get` | workflows |
+| `workflow_rollback` | Restores a revision as the source, as a draft; needs `etag`; never touches the policy | `workflow.set`, `workflow.get` | workflows |
 | `workflow_delete` | Deletes a definition (its policy stays) | `workflow.del` | workflows |
 | `workflow_policy_list`, `workflow_policy_get` | Policies, with their `etag` | `workflow_policy.get` | workflows, workflows_readonly, workflows_policy |
-| `workflow_policy_set` | Writes a policy exactly as given. **High impact**: grants authority. Requires `sha256`; replacing needs `etag`. Reports whether the digest matches the stored definition (`matches_stored_source`) | `workflow_policy.set`, `workflow_policy.get` | workflows_policy |
+| `workflow_policy_set` | Writes a policy exactly as given, including triggers, `webhook_secret` and `connections`. **High impact**: grants authority. Requires `sha256`; replacing needs `etag`. Returns `grants` and `revokes`, and whether the digest matches the stored source or a revision | `workflow_policy.set`, `workflow_policy.get` (+ read access to referenced secrets when granting more) | workflows_policy |
 | `workflow_policy_delete` | Deletes a policy: the workflow can no longer start | `workflow_policy.del` | workflows_policy |
 
 ## Safety rules the tools follow
 
 - **No implicit consent.** A run starts, an approval is decided and a policy is written only on an explicit call with
   the user's values: there is no default decision, no generated idempotency key and no derived policy. Importing
-  a story never creates a workflow or a policy.
+  a story never creates a workflow or a policy, and no draft or rollback is promoted on its own.
 - **No side-effect retries.** `workflow_start_run`, `workflow_decide` and `workflow_cancel_run` are sent once. The only
   repeat is after an explicit `401` (the gateway authenticates before it forwards anything). When the outcome is
   unknown (connection lost, missing receipt, HTTP `408` or `5xx`) the tool says so: look the run up, and only start again with the
@@ -74,8 +136,10 @@ until a policy writer approves the new digest. The tools keep that split:
 
 1. `workflow_catalog`, then write the definition.
 2. `workflow_validate` until it is valid, then `workflow_simulate` with mocks for every remote action and approval.
-3. `workflow_set` (a new definition does not run).
+3. `workflow_set` (a new definition does not run; an edit is a draft beside the approved source).
 4. A person with `workflow_policy.set` reviews the definition (`workflow_get`) and writes the policy with its
    `sha256` (`workflow_policy_set`).
 5. `workflow_start_run` with the user's idempotency key; follow it with `workflow_get_run`; the user decides any
    approval (`workflow_decide`).
+6. To debug a run, `workflow_replay_run` with mocks. To undo an edit, `workflow_rollback`, then have the policy
+   writer review the restored `sha256` if it is not the approved one.
