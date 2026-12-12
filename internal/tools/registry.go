@@ -748,6 +748,43 @@ var ProfileDefinitions = map[string][]string{
 		"investigate_get_labels",
 		"investigate_queue",
 	},
+	"workflows": {
+		// Workflows (WORKFLOWS_ENABLED): author, test, store and run workflows; decide approvals. No policy writes.
+		"workflow_catalog",
+		"workflow_validate",
+		"workflow_simulate",
+		"workflow_import_story",
+		"workflow_list",
+		"workflow_get",
+		"workflow_set",
+		"workflow_delete",
+		"workflow_policy_list",
+		"workflow_policy_get",
+		"workflow_start_run",
+		"workflow_list_runs",
+		"workflow_get_run",
+		"workflow_decide",
+		"workflow_cancel_run",
+	},
+	"workflows_readonly": {
+		// Workflows reads: definitions, policies and runs.
+		"workflow_list",
+		"workflow_get",
+		"workflow_policy_list",
+		"workflow_policy_get",
+		"workflow_list_runs",
+		"workflow_get_run",
+	},
+	"workflows_policy": {
+		// Workflow policies: review definitions and write the policies that let them run.
+		"workflow_list",
+		"workflow_get",
+		"workflow_validate",
+		"workflow_policy_list",
+		"workflow_policy_get",
+		"workflow_policy_set",
+		"workflow_policy_delete",
+	},
 }
 
 // RegisterTool adds a tool to the registry
