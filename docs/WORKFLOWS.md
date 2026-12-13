@@ -37,6 +37,8 @@ exactly that one. The tools keep that split:
   refused. Credentials are bound only by the policy.
 - The `workflows` profile cannot decide approvals. Use `workflows_approval` to list runs, inspect a pending step and explicitly approve or deny it. This profile cannot start runs.
 - Profiles control tool discovery. To enforce separate approvers, give `workflow.approve` only to a separate identity with `workflow.run.get`. The `all` profile includes both tools and the API checks the caller's permissions on each request.
+- `workflow_recover_run` is in the `workflows` profile with the other run operations, but the gateway also requires
+  `workflow.approve` for it: an identity without that permission cannot recover a run, whichever profile lists the tool.
 - The `workflows` profile has no policy writes. The `workflows_policy` profile can review definitions and write policies,
   but cannot store definitions, start runs or decide approvals.
 
@@ -86,6 +88,45 @@ values are redacted: each step returns the names of its output `fields`. It need
 returns `trace` when the service records it: per executed step its `step`, `use`, `state`, `reason`, `duration_ms`
 and output `fields`, never values (the tool drops anything else).
 
+## Studio: impact, operations, reviews, recovery, signals and connection checks
+
+These tools call the studio routes. The gateway checks every permission listed below on each call, whatever the
+profile; none of them is retried, and none returns inputs, mocks, step arguments, outputs or provider answers (each
+answer is cut down to its documented fields).
+
+- **Impact** (`workflow_impact`): simulates a definition against 1 to 32 samples (`"0"` to `"31"` -> input object;
+  the whole request at most 1 MiB) with the same `mocks` as `workflow_simulate`. Nothing runs, nothing is written and
+  no external service is called, but each call counts against the run quota. It returns counts only: `total`,
+  `states`, per step `visited` (an attempted action counts, including the first blocked one), `skipped`, `blocked` and
+  `branches` (yes/no), and per sample its `id`, `state`, `reason` and `step`. To test against real detections, read
+  them with the detection tools within your own permissions and map each to an input object yourself: the tool never
+  fetches them.
+- **Operations** (`workflow_operations`): run counts by workflow and state over `1h`, `24h` (default), `7d` or `30d`,
+  with the last run time and p50/p95 durations. At most the 5000 most recent runs are counted; `partial` says when the
+  window holds more.
+- **Reviews**: discussion of one revision (`workflow` + `sha256`). `workflow_list_reviews` reads it;
+  `workflow_add_review` requests, comments (at most 2 KiB), resolves or withdraws; `workflow_decide_review` approves or
+  requests changes. A review decision never writes, enables or changes a policy: the revision runs only once a policy
+  writer pins its `sha256` with `workflow_policy_set`. The requester cannot approve their own review. Messages that
+  reference `hive://secret/...` are refused; never put a credential in a comment.
+- **Recovery** (`workflow_recover_run`): resumes a failed run from its failed step, only when that step is a read or
+  transform, under the same pinned policy. Failed writes, unknown outcomes and expired runs are refused, so nothing
+  already written is sent again. `expected_seq` is the run's `seq` from `workflow_get_run`; a run that moved on since is
+  a conflict. It needs `workflow.approve` on top of `workflow.exec`, because it lets a stopped run go on.
+- **Signals** (`workflow_signal_run`): a `signal` step waits (state `waiting`, `signal_id` set on the run) until a
+  caller supplies an object, which becomes the step's output. A signal never fulfils an approval.
+- **Connection check** (`workflow_check_connection`): runs the provider's fixed read-only check through a connection
+  the workflow's approved policy already grants. No URL, header or credential can be passed, and none comes back: only
+  `status` (`ok`, `unsupported`, `denied` or `unavailable`). It counts against the run quota.
+
+`workflow_get_run` also returns `approvals_required` and `approvals_received` while an approval step needs several
+approvers (`required_approvals` 2 to 5: each from a different person; any authorized deny ends it), and `signal_id`
+while a signal step waits. The catalog lists the language additions in `capabilities` (`impact`, `operations`,
+`reviews`, `recovery`, `signals`, `tables`, `approval_quorum`, `connection_check`): `signal` and `table` steps
+(get/put/delete/increment/claim, scoped to the org, workflow and table, never written in a simulation, mocked by step
+id) and `parallel` with `join: "settled"`. Connectors may list `provider`, `required`, `kinds`, a non-sensitive
+`example` and `setup` notes.
+
 ## Webhooks
 
 A workflow whose approved source declares `"triggers": {"webhook": true}` and whose policy sets `webhook_secret` can
@@ -109,6 +150,14 @@ the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw bo
 | `workflow_replay_run` | Recorded path on the original plan, without output values | `workflow.run.get`, `workflow.set` | workflows |
 | `workflow_decide` | Approves or denies a pending approval. **High impact**; the decision has no default and must be the user's. Sent once | `workflow.approve`, `workflow.run.get` | workflows_approval |
 | `workflow_cancel_run` | Cancels a run. Terminal; sent once | `workflow.cancel` | workflows |
+| `workflow_recover_run` | Resumes a failed run from its failed read or transform step. **High impact**; needs the run's `expected_seq`; sent once | `workflow.run.get`, `workflow.exec`, `workflow.approve` | workflows |
+| `workflow_signal_run` | Delivers data to a run waiting on a signal step; never an approval. **High impact**; sent once | `workflow.run.get`, `workflow.exec` | workflows |
+| `workflow_impact` | Mocked simulation over 1 to 32 samples; counts only. Run quota; never retried | `workflow.set` | workflows |
+| `workflow_operations` | Run counts and durations by workflow and state over a window | `workflow.run.get` | workflows, workflows_readonly |
+| `workflow_list_reviews` | A revision's review discussion | `workflow.get` | workflows, workflows_readonly, workflows_policy |
+| `workflow_add_review` | Requests, comments on, resolves or withdraws a review. Discussion only; sent once | `workflow.get`, `workflow.set` | workflows |
+| `workflow_decide_review` | Approves a revision's review or requests changes. Never writes a policy; not by the requester; sent once | `workflow.get`, `workflow_policy.set` | workflows_policy |
+| `workflow_check_connection` | Fixed read-only provider check through a granted connection; returns `status` only. Run quota; never retried | `workflow_policy.get`, `workflow_policy.set`, `secret.get` | workflows_policy |
 | `workflow_list`, `workflow_get` | Stored definitions with the `sha256` and size of each source (`include_source` adds the text); one definition with its source, digest and `etag` | `workflow.get` | workflows, workflows_readonly, workflows_policy |
 | `workflow_set` | Stores a definition. Replacing needs `etag` and saves a draft that keeps earlier sources in `revisions`. Returns the stored `sha256` and the revisions | `workflow.set`, `workflow.get` | workflows |
 | `workflow_rollback` | Restores a revision as the source, as a draft; needs `etag`; never touches the policy | `workflow.set`, `workflow.get` | workflows |
@@ -122,7 +171,8 @@ the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw bo
 - **No implicit consent.** A run starts, an approval is decided and a policy is written only on an explicit call with
   the user's values: there is no default decision, no generated idempotency key and no derived policy. Importing
   a story never creates a workflow or a policy, and no draft or rollback is promoted on its own.
-- **No side-effect retries.** `workflow_start_run`, `workflow_decide` and `workflow_cancel_run` are sent once. The only
+- **No side-effect retries.** `workflow_start_run`, `workflow_decide`, `workflow_cancel_run`, `workflow_recover_run`,
+  `workflow_signal_run`, the review writes, `workflow_impact` and `workflow_check_connection` are sent once. The only
   repeat is after an explicit `401` (the gateway authenticates before it forwards anything). When the outcome is
   unknown (connection lost, missing receipt, HTTP `408` or `5xx`) the tool says so: look the run up, and only start again with the
   same `idempotency_key`, workflow and inputs. Keys are scoped to the caller and organization. Use a fresh key for each new run across all workflows.
@@ -139,6 +189,8 @@ the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw bo
 3. `workflow_set` (a new definition does not run; an edit is a draft beside the approved source).
 4. A person with `workflow_policy.set` reviews the definition (`workflow_get`) and writes the policy with its
    `sha256` (`workflow_policy_set`).
+   Use `workflow_impact` first to see how many sample inputs reach each step, and the review tools to discuss the
+   revision; a review approval is not a policy.
 5. `workflow_start_run` with the user's idempotency key; follow it with `workflow_get_run`; the user decides any
    approval (`workflow_decide`).
 6. To debug a run, `workflow_replay_run`. To undo an edit, `workflow_rollback`, then have the policy

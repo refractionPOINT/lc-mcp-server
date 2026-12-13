@@ -766,6 +766,12 @@ var ProfileDefinitions = map[string][]string{
 		"workflow_get_run",
 		"workflow_replay_run",
 		"workflow_cancel_run",
+		"workflow_recover_run",
+		"workflow_signal_run",
+		"workflow_impact",
+		"workflow_operations",
+		"workflow_list_reviews",
+		"workflow_add_review",
 	},
 	"workflows_approval": {
 		"workflow_list_runs",
@@ -780,6 +786,8 @@ var ProfileDefinitions = map[string][]string{
 		"workflow_policy_get",
 		"workflow_list_runs",
 		"workflow_get_run",
+		"workflow_operations",
+		"workflow_list_reviews",
 	},
 	"workflows_policy": {
 		// Workflow policies: review definitions and write the policies that let them run.
@@ -790,6 +798,9 @@ var ProfileDefinitions = map[string][]string{
 		"workflow_policy_get",
 		"workflow_policy_set",
 		"workflow_policy_delete",
+		"workflow_list_reviews",
+		"workflow_decide_review",
+		"workflow_check_connection",
 	},
 }
 

@@ -50,8 +50,10 @@ func init() {
 	register("workflow_catalog", Profile,
 		"Describe the workflow language this org's workflows service accepts: `schema` (the definition schema version), `inputs` (the input types), "+
 			"`actions` (per action its `use` name, `kind` control|read|write, a description and its `fields`), `connectors` (per vendor action its `action`, "+
-			"`description`, `fields`, whether it is a `write` and its `host`), `capabilities` (the language features this service supports: expressions, "+
-			"revisions, triggers, foreach, subflow, on_error, http_options, connectors), `limits` (steps, source_bytes, inputs_bytes) "+
+			"`description`, `fields`, whether it is a `write`, its `host` and, when listed, `provider`, `required` fields, `kinds` (connection kinds), "+
+			"a non-sensitive `example` and `setup` notes), `capabilities` (the language features this service supports: expressions, "+
+			"revisions, triggers, foreach, subflow, on_error, http_options, connectors, impact, operations, reviews, recovery, signals, tables, "+
+			"approval_quorum, connection_check), `limits` (steps, source_bytes, inputs_bytes) "+
 			"and `example` (a complete definition as JSON text). Call it first when writing a definition, and use only what `capabilities` lists. "+
 			"Nothing runs and nothing is read from the org. "+
 			"Requires workflow.set. "+lifecycle,
@@ -67,7 +69,7 @@ func init() {
 	register("workflow_simulate", Profile,
 		"Dry-run a workflow definition with mocked results. No real action runs, no secret is resolved, no wait sleeps and no run is stored. "+
 			"Every remote action needs a mock (its step id mapped to the output object it should return; for a foreach, each child action by "+
-			"`<step>.<index>`; a subflow by its step id) and every approval a mock "+
+			"`<step>.<index>`; a subflow by its step id; a `signal` step and a `table` step by their step id: simulations never write a table) and every approval a mock "+
 			"(`{\"decision\": \"approve\"}` or `{\"decision\": \"deny\"}`); a step without one is `blocked`. Returns `state` (completed, blocked, denied or invalid), "+
 			"the `sha256` of the source, per step its `state` (mocked, skipped, completed, blocked or denied), `reason` and `output`, and `issues` "+
 			"(path, code, message) when the definition is invalid. Inputs and mocks may hold sensitive values: use synthetic data. Requires workflow.set. "+lifecycle,
@@ -113,7 +115,8 @@ func init() {
 		}, handleListRuns)
 
 	register("workflow_get_run", ReadonlyProfile,
-		"Read one workflow run: its state, pending approval (with its approval_id and step), ordered events and, when the service records it, "+
+		"Read one workflow run: its state, `seq` (pass it to workflow_recover_run), pending approval (with its approval_id and step, and "+
+			"`approvals_required`/`approvals_received` while it needs several approvers), `signal_id` while it waits on a signal step, ordered events and, when the service records it, "+
 			"`trace`: per executed step its `step`, `use`, `state`, `reason`, `duration_ms` and output `fields` (names only, never values). "+
 			"Requires workflow.run.get.",
 		[]mcp.ToolOption{
@@ -131,7 +134,8 @@ func init() {
 		"Approve or deny a run's pending approval. HIGH IMPACT: approving lets the run go on to the actions after the approval step (for example isolating "+
 			"a device). Only send a decision the user made explicitly for this run and step: never decide on the user's behalf, and never approve to "+
 			"unblock a run you started. Read the run first (workflow_get_run) for its pending `approval_id` and `step`. Approval ids are single use; "+
-			"the call is sent once and never retried. Requires workflow.approve and workflow.run.get.",
+			"the call is sent once and never retried. When the step needs several approvals (`approvals_required`), each must come from a different "+
+			"person and any deny ends it. Requires workflow.approve and workflow.run.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
 			mcp.WithString("step", mcp.Required(), mcp.Description("The approval step's id.")),
@@ -151,12 +155,14 @@ func init() {
 // that the gateway gates with workflow.set (catalog, validate, simulate, import) are classified as writes, like
 // investigate_compare: a read-only OAuth token or the read-only profile must not need workflow.set.
 var readOnly = map[string]bool{
-	"workflow_list_runs":   true,
-	"workflow_get_run":     true,
-	"workflow_list":        true,
-	"workflow_get":         true,
-	"workflow_policy_list": true,
-	"workflow_policy_get":  true,
+	"workflow_list_runs":    true,
+	"workflow_get_run":      true,
+	"workflow_list":         true,
+	"workflow_get":          true,
+	"workflow_policy_list":  true,
+	"workflow_policy_get":   true,
+	"workflow_operations":   true,
+	"workflow_list_reviews": true,
 }
 
 func register(name, profile, description string, options []mcp.ToolOption, h tools.ToolHandler) {
