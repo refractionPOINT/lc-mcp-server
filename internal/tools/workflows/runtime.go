@@ -53,7 +53,8 @@ func init() {
 			"`description`, `fields`, whether it is a `write`, its `host` and, when listed, `provider`, `required` fields, `kinds` (connection kinds), "+
 			"a non-sensitive `example` and `setup` notes), `capabilities` (the language features this service supports: expressions, "+
 			"revisions, triggers, foreach, subflow, on_error, http_options, connectors, impact, operations, reviews, recovery, signals, tables, "+
-			"approval_quorum, connection_check), `limits` (steps, source_bytes, inputs_bytes) "+
+			"approval_quorum, connection_check and, where supported, contextual_launch, inspection, preview_read, records, governance, monitoring, "+
+			"shared_connections, team_library, private_actions, requests, ai_answers, history), `limits` (steps, source_bytes, inputs_bytes) "+
 			"and `example` (a complete definition as JSON text). Call it first when writing a definition, and use only what `capabilities` lists. "+
 			"Nothing runs and nothing is read from the org. "+
 			"Requires workflow.set. "+lifecycle,
@@ -116,7 +117,10 @@ func init() {
 
 	register("workflow_get_run", ReadonlyProfile,
 		"Read one workflow run: its state, `seq` (pass it to workflow_recover_run), pending approval (with its approval_id and step, and "+
-			"`approvals_required`/`approvals_received` while it needs several approvers), `signal_id` while it waits on a signal step, ordered events and, when the service records it, "+
+			"`approvals_required`/`approvals_received` while it needs several approvers), `signal_id` while it waits on a signal step, `prompt` when a "+
+			"person is asked (its `question`, the `fields` an answer holds with their types, `assignees` and `deadline`: the answer is the person's, "+
+			"never yours), `usage` of an AI step (`cost_usd`, `input_tokens`, `output_tokens`), `private_action` while it waits on the customer's "+
+			"private runner, ordered events and, when the service records it, "+
 			"`trace`: per executed step its `step`, `use`, `state`, `reason`, `duration_ms` and output `fields` (names only, never values). "+
 			"Requires workflow.run.get.",
 		[]mcp.ToolOption{
@@ -163,6 +167,14 @@ var readOnly = map[string]bool{
 	"workflow_policy_get":   true,
 	"workflow_operations":   true,
 	"workflow_list_reviews": true,
+
+	"workflow_list_monitors":   true,
+	"workflow_connection_list": true,
+	"workflow_connection_get":  true,
+	"workflow_table_list":      true,
+	"workflow_table_get":       true,
+	"workflow_library_list":    true,
+	"workflow_library_get":     true,
 }
 
 func register(name, profile, description string, options []mcp.ToolOption, h tools.ToolHandler) {
@@ -306,6 +318,13 @@ func handleListRuns(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	if err != nil {
 		return fail(err)
 	}
+	if rows, ok := out["runs"].([]interface{}); ok {
+		for _, row := range rows {
+			if m, ok := row.(map[string]interface{}); ok {
+				runMetadata(m)
+			}
+		}
+	}
 	return tools.SuccessResult(out), nil
 }
 
@@ -321,6 +340,7 @@ func handleGetRun(ctx context.Context, args map[string]interface{}) (*mcp.CallTo
 	if trace, present := out["trace"]; present {
 		out["trace"] = traceMetadata(trace)
 	}
+	runMetadata(out)
 	return tools.SuccessResult(out), nil
 }
 

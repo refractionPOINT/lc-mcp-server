@@ -119,6 +119,9 @@ func parsePolicy(args map[string]interface{}) (lc.Dict, error) {
 	if len(conns) > 0 {
 		data["connections"] = conns
 	}
+	if err := parseGovernance(args, data, conns); err != nil {
+		return nil, err
+	}
 	return data, nil
 }
 
@@ -144,59 +147,78 @@ func parseConnections(args map[string]interface{}, hosts map[string]bool) (map[s
 		if !ok {
 			return nil, fmt.Errorf("%s must be an object {host, secret, kind, header?, token_url?}", field)
 		}
-		conn := map[string]interface{}{}
-		for k, val := range c {
-			s, ok := val.(string)
-			switch {
-			case k != "host" && k != "secret" && k != "kind" && k != "header" && k != "token_url":
-				return nil, fmt.Errorf("%s: unknown field %q", field, k)
-			case !ok:
-				return nil, fmt.Errorf("%s.%s must be a string", field, k)
-			case s != "":
-				conn[k] = s
-			}
-		}
-		host, _ := conn["host"].(string)
-		secret, _ := conn["secret"].(string)
-		kind, _ := conn["kind"].(string)
-		header, _ := conn["header"].(string)
-		tokenURL, _ := conn["token_url"].(string)
-		if err := checkHost(field+".host", host); err != nil {
+		conn, err := parseConnection(field, c, hosts, false)
+		if err != nil {
 			return nil, err
-		}
-		if !hosts[host] {
-			return nil, fmt.Errorf("%s.host %q must also be in http_hosts", field, host)
-		}
-		if err := checkSecretRef(field+".secret", secret); err != nil {
-			return nil, err
-		}
-		switch {
-		case !connectionKinds[kind]:
-			return nil, fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", field)
-		case kind == "api_key" && !headerNameRe.MatchString(header):
-			return nil, fmt.Errorf("%s.header is required for an api_key connection: the header name the key is sent in", field)
-		case kind != "api_key" && header != "":
-			return nil, fmt.Errorf("%s.header is only for an api_key connection", field)
-		case kind == "oauth2" && tokenURL == "":
-			return nil, fmt.Errorf("%s.token_url is required for an oauth2 connection: the absolute https URL the refresh token is exchanged at", field)
-		case kind != "oauth2" && tokenURL != "":
-			return nil, fmt.Errorf("%s.token_url is only for an oauth2 connection", field)
-		}
-		if tokenURL != "" {
-			u, err := url.Parse(tokenURL)
-			if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Port() != "" || strings.Contains(tokenURL, "#") {
-				return nil, fmt.Errorf("%s.token_url must be an absolute https URL with no user, port or fragment", field)
-			}
-			if err := checkHost(field+".token_url host", u.Host); err != nil {
-				return nil, err
-			}
-			if !hosts[u.Host] {
-				return nil, fmt.Errorf("%s.token_url host %q must also be in http_hosts", field, u.Host)
-			}
 		}
 		out[name] = conn
 	}
 	return out, nil
+}
+
+// parseConnection checks one connection {host, secret, kind, header?, token_url?} (plus test_secret when allowed, for a
+// shared workflow_connection record). hosts, when not nil, are the policy's http_hosts, which must hold the host and
+// the token_url host; a shared connection is checked against each policy that names it, by Hive.
+func parseConnection(field string, c map[string]interface{}, hosts map[string]bool, allowTestSecret bool) (map[string]interface{}, error) {
+	conn := map[string]interface{}{}
+	for k, val := range c {
+		s, ok := val.(string)
+		switch {
+		case k != "host" && k != "secret" && k != "kind" && k != "header" && k != "token_url" && (k != "test_secret" || !allowTestSecret):
+			return nil, fmt.Errorf("%s: unknown field %q", field, k)
+		case !ok:
+			return nil, fmt.Errorf("%s.%s must be a string", field, k)
+		case s != "":
+			conn[k] = s
+		}
+	}
+	host, _ := conn["host"].(string)
+	secret, _ := conn["secret"].(string)
+	kind, _ := conn["kind"].(string)
+	header, _ := conn["header"].(string)
+	tokenURL, _ := conn["token_url"].(string)
+	if err := checkHost(field+".host", host); err != nil {
+		return nil, err
+	}
+	if hosts != nil && !hosts[host] {
+		return nil, fmt.Errorf("%s.host %q must also be in http_hosts", field, host)
+	}
+	if err := checkSecretRef(field+".secret", secret); err != nil {
+		return nil, err
+	}
+	if testSecret, ok := conn["test_secret"].(string); ok {
+		if err := checkSecretRef(field+".test_secret", testSecret); err != nil {
+			return nil, err
+		}
+		if testSecret == secret {
+			return nil, fmt.Errorf("%s.test_secret must be a separate, non-live credential, not the connection's secret", field)
+		}
+	}
+	switch {
+	case !connectionKinds[kind]:
+		return nil, fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", field)
+	case kind == "api_key" && !headerNameRe.MatchString(header):
+		return nil, fmt.Errorf("%s.header is required for an api_key connection: the header name the key is sent in", field)
+	case kind != "api_key" && header != "":
+		return nil, fmt.Errorf("%s.header is only for an api_key connection", field)
+	case kind == "oauth2" && tokenURL == "":
+		return nil, fmt.Errorf("%s.token_url is required for an oauth2 connection: the absolute https URL the refresh token is exchanged at", field)
+	case kind != "oauth2" && tokenURL != "":
+		return nil, fmt.Errorf("%s.token_url is only for an oauth2 connection", field)
+	}
+	if tokenURL != "" {
+		u, err := url.Parse(tokenURL)
+		if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Port() != "" || strings.Contains(tokenURL, "#") {
+			return nil, fmt.Errorf("%s.token_url must be an absolute https URL with no user, port or fragment", field)
+		}
+		if err := checkHost(field+".token_url host", u.Host); err != nil {
+			return nil, err
+		}
+		if hosts != nil && !hosts[u.Host] {
+			return nil, fmt.Errorf("%s.token_url host %q must also be in http_hosts", field, u.Host)
+		}
+	}
+	return conn, nil
 }
 
 func sortedKeys(m map[string]interface{}) []string {
@@ -275,7 +297,7 @@ func policyChanges(old, p map[string]interface{}) (grants, revokes []string) {
 			revokes = append(revokes, "connection "+name+" removed")
 		}
 	}
-	return grants, revokes
+	return governanceChanges(old, p, grants, revokes)
 }
 
 func sameConnection(a, b map[string]interface{}) bool {

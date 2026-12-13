@@ -115,7 +115,7 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 3 && r.Method == http.MethodDelete {
 		parts = append(parts, "data")
 	}
-	if len(parts) != 4 || (parts[0] != workflowHive && parts[0] != policyHive) || parts[1] != testOID {
+	if len(parts) != 4 || !fakeHives[parts[0]] || parts[1] != testOID {
 		send(404, map[string]string{"error": "unexpected call " + r.Method + " " + path})
 		return
 	}
@@ -225,7 +225,13 @@ var allTools = []string{
 	"workflow_policy_list", "workflow_policy_get", "workflow_policy_set", "workflow_policy_delete", "workflow_rollback", "workflow_replay_run",
 	"workflow_recover_run", "workflow_signal_run", "workflow_impact", "workflow_operations", "workflow_list_reviews", "workflow_add_review",
 	"workflow_decide_review", "workflow_check_connection",
+	"workflow_list_monitors", "workflow_reconcile_run", "workflow_connection_list", "workflow_connection_get", "workflow_connection_set",
+	"workflow_connection_delete", "workflow_table_list", "workflow_table_get", "workflow_table_set", "workflow_table_delete",
+	"workflow_library_list", "workflow_library_get", "workflow_library_set", "workflow_library_delete",
 }
+
+// fakeHives are the hives the fake gateway stores.
+var fakeHives = map[string]bool{workflowHive: true, policyHive: true, connectionHive: true, tableHive: true, libraryHive: true}
 
 func TestEveryToolIsRegisteredClassifiedAndInAProfile(t *testing.T) {
 	inProfiles := map[string][]string{}

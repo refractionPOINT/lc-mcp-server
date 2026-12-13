@@ -59,7 +59,9 @@ func init() {
 	register("workflow_signal_run", Profile,
 		"Deliver data to a run waiting on a `signal` step. HIGH IMPACT: `data` becomes the step's output and the run goes on to its next steps. "+
 			"Only a signal step waiting for an event accepts it (the run's `signal_id`, from workflow_get_run while its state is waiting); a signal "+
-			"never fulfils an approval. Only send data the user gave or confirmed for this run. Sent once and never retried. Returns a receipt "+
+			"never fulfils an approval. Only send data the user gave or confirmed for this run: when the run shows a `prompt`, the answer is the "+
+			"asked person's own, so never answer it for them, and never answer a `private_action` (only the customer's private runner does). "+
+			"Sent once and never retried. Returns a receipt "+
 			"(`run_id`, `state`, `sha256`) only. Requires workflow.run.get and workflow.exec.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),

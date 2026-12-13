@@ -28,7 +28,17 @@ const (
 
 // policyOnlyFields may never appear at the top of a source (legion_config_hive workflowPolicyOnlyFields): what a
 // workflow may reach, and under which credential, is decided only by a workflow_policy writer.
-var policyOnlyFields = []string{"sha256", "allow_manual", "allow_schedule", "allow_subflow", "dr_rules", "identity", "connections", "webhook_secret", "http_hosts", "extensions"}
+var policyOnlyFields = append([]string{"sha256", "allow_manual", "allow_schedule", "allow_subflow", "dr_rules", "identity", "connections", "webhook_secret", "http_hosts", "extensions"}, governanceFields...)
+
+// checkSourceLaunch checks a source's optional root `launch` (see checkLaunch). A source that is not a JSON object is
+// left to the service, which refuses it with its own error.
+func checkSourceLaunch(source string) error {
+	var top map[string]interface{}
+	if json.Unmarshal([]byte(source), &top) != nil {
+		return nil
+	}
+	return checkLaunch(top)
+}
 
 func init() {
 	register("workflow_rollback", Profile,
