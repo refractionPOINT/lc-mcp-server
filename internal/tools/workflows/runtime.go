@@ -121,14 +121,9 @@ func init() {
 		}, handleGetRun)
 
 	register("workflow_replay_run", Profile,
-		"Replay a stored run OFFLINE, to debug it: the service re-simulates the run's exact approved definition (the sha256 it ran) with its stored "+
-			"inputs. Nothing runs, no secret is resolved and nothing is stored. Remote actions use `mocks` like workflow_simulate (a step without one is "+
-			"`blocked`). `source` is optional and only accepted when it is byte for byte the run's definition (same sha256): a replay never runs another "+
-			"version. Returns the simulation's `state`, `sha256` and per step its `state`, `reason` and the `fields` of its output; output values are "+
-			"redacted. Requires workflow.run.get and workflow.set.",
+		"Show the recorded path on the original run without evaluating private inputs or calling external actions. Use workflow_simulate for custom mocks. Requires workflow.run.get and workflow.set.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
-			mcp.WithObject("mocks", mcp.Description("Optional. Step id (or <foreach step>.<index>) -> mocked output object, or {\"decision\": \"approve\"|\"deny\"} for an approval step.")),
 			mcp.WithString("source", mcp.Description("Optional. The run's definition as JSON text; refused unless its sha256 is the run's.")),
 		}, handleReplayRun)
 
@@ -553,15 +548,8 @@ func handleReplayRun(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 		return fail(err)
 	}
 	body := map[string]interface{}{}
-	mocks, present, err := optObject(args, "mocks")
-	if err != nil {
-		return fail(err)
-	}
-	if present {
-		if err := checkMocks(mocks); err != nil {
-			return fail(err)
-		}
-		body["mocks"] = mocks
+	if _, present := args["mocks"]; present {
+		return fail(errors.New("replay uses recorded decisions. Use workflow_simulate for custom mocks"))
 	}
 	source := ""
 	if v, present := args["source"]; present && v != nil {
@@ -581,7 +569,7 @@ func handleReplayRun(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 		return fail(errors.New("the run has no approved sha256 to replay"))
 	}
 	if source != "" && digest(source) != approved {
-		return fail(fmt.Errorf("source has sha256 %s but run %s ran %s: a replay only re-simulates the exact definition the run used", digest(source), id, approved))
+		return fail(fmt.Errorf("source has sha256 %s but run %s ran %s: replay requires the exact definition the run used", digest(source), id, approved))
 	}
 	out, err := do(ctx, call{method: http.MethodPost, suffix: "runs/" + url.PathEscape(id) + "/replay", body: body})
 	if err != nil {

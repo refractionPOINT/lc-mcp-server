@@ -75,8 +75,8 @@ host, extension, rule, identity, webhook secret or connection) and `revokes`. Sh
 
 ## Replay and run search
 
-`workflow_replay_run` re-simulates a stored run **offline**: the service reads the run's stored inputs and replays the
-exact definition the run used (its approved `sha256`), with `mocks` for remote actions like `workflow_simulate`.
+`workflow_replay_run` shows recorded decisions on the original plan without evaluating private inputs.
+Use `workflow_simulate` for custom responses with sample inputs.
 Nothing runs, no secret is resolved and nothing is stored. A `source` is accepted only when it is byte for byte the
 run's definition; the tool refuses any other before calling the service and checks the answer's digest. Step output
 values are redacted: each step returns the names of its output `fields`. It needs `workflow.run.get` and
@@ -106,7 +106,7 @@ the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw bo
 | `workflow_start_run` | Starts a run of a stored workflow. **High impact**: the run performs real actions. `idempotency_key` is required and comes from the user; sent once, never retried | `workflow.exec` | workflows |
 | `workflow_list_runs` | Runs, newest first, 50 per page; `state`, `workflow`, `step`, `cursor` | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
 | `workflow_get_run` | One run: state, pending approval, ordered events, metadata-only `trace` | `workflow.run.get` | workflows, workflows_readonly, workflows_approval |
-| `workflow_replay_run` | Offline re-simulation of a stored run's exact definition with its stored inputs and `mocks`; outputs redacted to field names | `workflow.run.get`, `workflow.set` | workflows |
+| `workflow_replay_run` | Recorded path on the original plan, without output values | `workflow.run.get`, `workflow.set` | workflows |
 | `workflow_decide` | Approves or denies a pending approval. **High impact**; the decision has no default and must be the user's. Sent once | `workflow.approve`, `workflow.run.get` | workflows_approval |
 | `workflow_cancel_run` | Cancels a run. Terminal; sent once | `workflow.cancel` | workflows |
 | `workflow_list`, `workflow_get` | Stored definitions with the `sha256` and size of each source (`include_source` adds the text); one definition with its source, digest and `etag` | `workflow.get` | workflows, workflows_readonly, workflows_policy |
@@ -141,5 +141,5 @@ the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw bo
    `sha256` (`workflow_policy_set`).
 5. `workflow_start_run` with the user's idempotency key; follow it with `workflow_get_run`; the user decides any
    approval (`workflow_decide`).
-6. To debug a run, `workflow_replay_run` with mocks. To undo an edit, `workflow_rollback`, then have the policy
+6. To debug a run, `workflow_replay_run`. To undo an edit, `workflow_rollback`, then have the policy
    writer review the restored `sha256` if it is not the approved one.

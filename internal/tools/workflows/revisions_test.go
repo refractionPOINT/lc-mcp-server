@@ -247,14 +247,14 @@ func TestReplayOnlyReplaysTheRunsDigestAndRedactsOutputs(t *testing.T) {
 	g.reply("POST runs/r-1/replay", 200, map[string]any{"state": "completed", "sha256": sum(source), "issues": []any{},
 		"steps": []any{map[string]any{"id": "look", "state": "mocked", "raw_input": "private-host", "output": map[string]any{"hostname": "private-host", "sid": "x"}}}})
 
-	res, out := run(t, "workflow_replay_run", map[string]any{"run_id": "r-1", "mocks": map[string]any{"look": map[string]any{"hostname": "h"}}})
+	res, out := run(t, "workflow_replay_run", map[string]any{"run_id": "r-1"})
 	require.False(t, res.IsError, text(res))
 	assert.NotContains(t, text(res), "private-host", "output values are redacted")
 	step := out["steps"].([]any)[0].(map[string]any)
 	assert.Equal(t, []any{"hostname", "sid"}, step["fields"])
 	calls, bodies, writes := g.snapshot()
 	assert.Equal(t, []string{"GET runs/r-1", "POST runs/r-1/replay"}, calls)
-	assert.Equal(t, map[string]any{"mocks": map[string]any{"look": map[string]any{"hostname": "h"}}}, bodies[1])
+	assert.Equal(t, map[string]any{}, bodies[1])
 	assert.Empty(t, writes)
 
 	// The run's own source is forwarded.
@@ -281,6 +281,7 @@ func TestReplayOnlyReplaysTheRunsDigestAndRedactsOutputs(t *testing.T) {
 		{"run_id": "../x"},
 		{"run_id": "r-1", "mocks": map[string]any{"look": "not an object"}},
 		{"run_id": "r-1", "mocks": []any{}},
+		{"run_id": "r-1", "mocks": map[string]any{"look": map[string]any{"hostname": "h"}}},
 		{"run_id": "r-1", "source": " "},
 	} {
 		res, _ := run(t, "workflow_replay_run", args)
