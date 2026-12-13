@@ -271,6 +271,7 @@ func TestStudioUnverifiedAnswersAreRefused(t *testing.T) {
 	g.reply("POST runs/r-1/signal", 200, map[string]any{})
 	g.reply("POST impact", 200, map[string]any{"sha256": revSHA, "total": 1})
 	g.reply("POST reviews", 200, map[string]any{"partial": false})
+	g.reply("POST reviews/decide", 200, map[string]any{"partial": false})
 	g.reply("POST connections/check", 200, map[string]any{"status": "maybe"})
 	for _, c := range []struct {
 		tool string
@@ -280,11 +281,15 @@ func TestStudioUnverifiedAnswersAreRefused(t *testing.T) {
 		{"workflow_signal_run", map[string]any{"run_id": "r-1", "step": "s", "signal_id": "g", "data": map[string]any{}}},
 		{"workflow_impact", map[string]any{"source": source, "samples": map[string]any{"0": map[string]any{}}}},
 		{"workflow_add_review", map[string]any{"workflow": "inventory", "sha256": revSHA, "action": "request"}},
+		{"workflow_decide_review", map[string]any{"workflow": "inventory", "sha256": revSHA, "decision": "approve"}},
 		{"workflow_check_connection", map[string]any{"workflow": "inventory", "connection": "jira", "action": "a"}},
 	} {
 		res, _ := run(t, c.tool, c.args)
 		assert.True(t, res.IsError, c.tool)
 	}
 	calls, _, _ := g.snapshot()
-	assert.Len(t, calls, 5, "an unverified answer is never followed by a repeat")
+	assert.Equal(t, []string{
+		"POST runs/r-1/recover", "POST runs/r-1/signal", "POST impact",
+		"POST reviews", "POST reviews/decide", "POST connections/check",
+	}, calls, "an unverified answer is never followed by a repeat")
 }
