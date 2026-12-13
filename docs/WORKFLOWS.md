@@ -40,7 +40,8 @@ exactly that one. The tools keep that split:
 - `workflow_recover_run` is in the `workflows` profile with the other run operations, but the gateway also requires
   `workflow.approve` for it: an identity without that permission cannot recover a run, whichever profile lists the tool.
 - The `workflows` profile has no policy writes. The `workflows_policy` profile can review definitions and write policies,
-  but cannot store definitions, start runs or decide approvals.
+  shared connections and shared table schemas, but cannot store definitions or library records, start runs or decide
+  approvals.
 
 ## Drafts, revisions and rollback
 
@@ -74,6 +75,89 @@ host, extension, rule, identity, webhook secret or connection) and `revokes`. Sh
 - Hive checks that the writer can read every secret the policy references whenever a write grants more than the
   stored policy (a new digest, trigger, reach, identity, webhook secret or connection). A write that only narrows
   never needs it.
+
+## Governance fields of a policy
+
+All optional, all written by `workflow_policy_set` like the other policy fields, and refused at the top of a source.
+A replacement drops every one it does not restate, so turning a gate or limit off by leaving it out is reported as a
+grant. Hive checks every field again and, when a write widens the policy, that the writer can read each
+`workflow_connection` (and its secrets), `workflow_table` and AI agent it names.
+
+- `inspect_seconds` (60 to 604800) with `inspect_fields` (1 to 64 dotted output leaf paths: a step id or `input`, then
+  slugs or zero-based indices): the exact scalar values at those paths become visible, in the console, to people who
+  may inspect the run, for that long after the run starts. Never list credentials or raw bodies. Both or neither.
+- `shared_connections`: `<alias> -> <workflow_connection name>`. Steps use the alias like a connection. At most 16
+  together with `connections`, and an alias may not reuse a `connections` name. The record is resolved at each step; a
+  removed, disabled or changed record (a host no longer in `http_hosts`) makes the step fail closed.
+- `require_review` (an approved review of the exact revision, by someone other than the requester) and
+  `require_tests` (the workflow's stored tests pass on the exact revision): new starts are refused until met.
+  Approving a review never writes a policy, and writing a policy never approves a review.
+- `owner` (1 to 128 bytes, display only), `max_active` (1 to 1000 unfinished runs), `max_starts_per_hour` (1 to
+  10000), `paused` (refuse new starts).
+- `monitor`: `{failures?, silence_seconds? (300 to 2592000), slow_seconds? (1 to 86400), volume_per_hour? (1 to
+  10000), channel?}`, at least one condition. Alerts are listed by `workflow_list_monitors` and, with `channel`, sent
+  to that notification channel as a link to the run, never with run data.
+- `tables`: up to 16 `<workflow_table name> -> "read" | "write"` grants (write includes read).
+- `ai_agents` (1 to 16), `ai_max_budget_usd` (more than 0, at most 100) and `ai_max_steps` (1 to 16): all or none.
+- `private_actions` (1 to 16): the actions its signal steps may wait on, answered only by the customer's own local
+  runner.
+
+`grants` lists what a write adds (inspection on or longer, a newly exposed field, a shared connection or table, an AI
+agent or higher AI cap, a private action, a monitor channel, a gate turned off, a limit raised or removed, a resume) and
+`revokes` the reverse. Show `grants` to the user before they confirm.
+
+## Contextual launch
+
+A source may declare a root `launch`: 1 to 6 entries `{kind, bindings}`, at most one per kind. `kind` is `detection`,
+`sensor`, `sensors`, `case`, `event` or `artifact`; `bindings` maps a declared input to a field of the selected item,
+and the input's type must be the field's:
+
+| kind | fields |
+|------|--------|
+| detection | `detect_id`, `cat`, `sid` (string), `detection` (object) |
+| sensor | `sid`, `hostname` (string), `sensor` (object) |
+| sensors | `sids` (array) |
+| case | `case_number` (number), `case_id` (string), `case` (object) |
+| event | `event` (object), `sid`, `event_type` (string) |
+| artifact | `artifact_id`, `sid`, `path` (string), `artifact` (object) |
+
+The console then offers the manual start from that item with those inputs filled in; the operator fills the rest and
+starts it. It never starts a run, and `allow_manual` still decides whether a manual start is allowed. `workflow_set`
+checks the shape before storing.
+
+## Shared connections, tables and the library
+
+Three more Hive types, each keyed by a slug:
+
+- `workflow_connection` (`workflow_policy.*` permissions): one shared credential, `{host, secret, kind, header?,
+  token_url?, test_secret?}`, with the same rules as a policy connection. `test_secret` is a separate, non-live
+  credential used only by test previews, never the same secret. The record holds references only: rotate by replacing
+  the secret's value. Writing one needs read access to each secret it references.
+- `workflow_table` (`workflow_policy.*` permissions): the schema of a shared typed table, `{columns, ttl_seconds}`:
+  1 to 32 columns typed `string`, `number`, `boolean`, `timestamp` (RFC 3339), `detection`, `case` or `run` (ids as
+  strings), and a TTL of 60 to 2592000 seconds. A table step names it `"table": "shared.<name>"` (get, put, delete); the
+  policy must grant it. Workflow-scoped tables are unchanged.
+- `workflow_library` (`workflow.*` permissions): data that never runs. `tests` (named after its workflow:
+  `{"version": 1, "cases": [{"name", "inputs", "mocks", "expect": {"state", "steps"?}}], "canvas"?, "suites"?}`, at most
+  32 cases), `canvas` (the editor layout, named after its workflow, when there are no tests to carry it) or `template`
+  (any slug). Content is a JSON object as text, at most 256 KiB, with no repeated key, no `hive://secret/` reference and
+  no value under a credential-named key. Everyone with `workflow.get` can read it.
+
+## What stays in the console
+
+Run inspection (`runs/{id}/inspect`), single-read previews (`preview`) and shared table rows (`records/search`,
+`records/change`) return live values from runs, providers and tables. They have no MCP tool, so those values never
+reach an agent through this server. AI answers arrive only through the service's own callback, and private actions
+only from the customer's runner. `workflow_get_run` shows what a run waits for (`prompt`: the question, the answer's
+field names and types, the assigned users and the deadline; `private_action`) and AI `usage`, but an agent never
+answers a prompt or a private action: `workflow_signal_run` sends only what the user gave.
+
+## Reconciling an unknown write
+
+A write step whose answer was lost ends `unknown`. Once the user has checked the external system,
+`workflow_reconcile_run` records `applied` or `not_applied` with the run's `expected_seq`: one immutable
+`reconciled_applied` / `reconciled_not_applied` event, the run keeps its terminal state and nothing is sent again. A
+second reconcile or a stale seq is a conflict. Never guess the outcome.
 
 ## Replay and run search
 
@@ -122,7 +206,9 @@ answer is cut down to its documented fields).
 `workflow_get_run` also returns `approvals_required` and `approvals_received` while an approval step needs several
 approvers (`required_approvals` 2 to 5: each from a different person; any authorized deny ends it), and `signal_id`
 while a signal step waits. The catalog lists the language additions in `capabilities` (`impact`, `operations`,
-`reviews`, `recovery`, `signals`, `tables`, `approval_quorum`, `connection_check`): `signal` and `table` steps
+`reviews`, `recovery`, `signals`, `tables`, `approval_quorum`, `connection_check`, and where the service supports them
+`contextual_launch`, `inspection`, `preview_read`, `records`, `governance`, `monitoring`, `shared_connections`,
+`team_library`, `private_actions`, `requests`, `ai_answers` and `history`): `signal` and `table` steps
 (get/put/delete/increment/claim, scoped to the org, workflow and table, never written in a simulation, mocked by step
 id) and `parallel` with `join: "settled"`. Connectors may list `provider`, `required`, `kinds`, a non-sensitive
 `example` and `setup` notes.
@@ -165,20 +251,31 @@ the secret, of `timestamp + "." + oid + "." + workflow + "." + id + "." + raw bo
 | `workflow_policy_list`, `workflow_policy_get` | Policies, with their `etag` | `workflow_policy.get` | workflows, workflows_readonly, workflows_policy |
 | `workflow_policy_set` | Writes a policy exactly as given, including triggers, `webhook_secret` and `connections`. **High impact**: grants authority. Requires `sha256`; replacing needs `etag`. Returns `grants` and `revokes`, and whether the digest matches the stored source or a revision | `workflow_policy.set`, `workflow_policy.get` (+ read access to referenced secrets when granting more) | workflows_policy |
 | `workflow_policy_delete` | Deletes a policy: the workflow can no longer start | `workflow_policy.del` | workflows_policy |
+| `workflow_list_monitors` | Current monitor alerts (fixed codes, run ids), at most 100 | `workflow.run.get` | workflows, workflows_readonly |
+| `workflow_reconcile_run` | Records the user's verified outcome of an unknown write. **High impact**, irreversible; needs `expected_seq`; sent once | `workflow.run.get`, `workflow.exec`, `workflow.approve` | workflows |
+| `workflow_library_list`, `workflow_library_get` | Library records (tests, canvas, templates) with their digests; one record with its content and `etag` | `workflow.get` | workflows, workflows_readonly, workflows_policy |
+| `workflow_library_set`, `workflow_library_delete` | Stores (replacing needs `etag`) or deletes a library record | `workflow.set`, `workflow.get` / `workflow.del` | workflows |
+| `workflow_connection_list`, `workflow_connection_get` | Shared connections: host, kind and secret references, never values | `workflow_policy.get` | workflows, workflows_readonly, workflows_policy |
+| `workflow_connection_set`, `workflow_connection_delete` | Stores (replacing needs `etag`) or deletes a shared connection. **High impact** | `workflow_policy.set`, `workflow_policy.get` (+ read access to its secrets) / `workflow_policy.del` | workflows_policy |
+| `workflow_table_list`, `workflow_table_get` | Shared table schemas, never rows | `workflow_policy.get` | workflows, workflows_readonly, workflows_policy |
+| `workflow_table_set`, `workflow_table_delete` | Stores (replacing needs `etag`) or deletes a table schema | `workflow_policy.set`, `workflow_policy.get` / `workflow_policy.del` | workflows_policy |
 
 ## Safety rules the tools follow
 
-- **No implicit consent.** A run starts, an approval is decided and a policy is written only on an explicit call with
-  the user's values: there is no default decision, no generated idempotency key and no derived policy. Importing
+- **No implicit consent.** A run starts, an approval is decided, a prompt is answered, an unknown write is reconciled
+  and a policy is written only on an explicit call with the user's values: there is no default decision or outcome, no
+  generated idempotency key and no derived policy. Importing
   a story never creates a workflow or a policy, and no draft or rollback is promoted on its own.
 - **No side-effect retries.** `workflow_start_run`, `workflow_decide`, `workflow_cancel_run`, `workflow_recover_run`,
-  `workflow_signal_run`, the review writes, `workflow_impact` and `workflow_check_connection` are sent once. The only
+  `workflow_signal_run`, `workflow_reconcile_run`, the review writes, `workflow_impact` and `workflow_check_connection` are sent once. The only
   repeat is after an explicit `401` (the gateway authenticates before it forwards anything). When the outcome is
   unknown (connection lost, missing receipt, HTTP `408` or `5xx`) the tool says so: look the run up, and only start again with the
   same `idempotency_key`, workflow and inputs. Keys are scoped to the caller and organization. Use a fresh key for each new run across all workflows.
 - **No logging of payloads.** Definitions, inputs, mocks and answers may hold sensitive values. The tools log
   nothing, and the server logs tool names and timings only.
-- **Read-only scope.** Only the list/get tools are read-only. The pure routes the gateway gates with `workflow.set`
+- **No live values.** Inspection, previews and table rows stay in the console; monitor alerts, prompts and usage are
+  projected to their fixed fields.
+- **Read-only scope.** Only the list/get tools and `workflow_list_monitors` are read-only. The pure routes the gateway gates with `workflow.set`
   (catalog, validate, simulate, import) are classified as writes, so a read-only OAuth token and the
   `workflows_readonly` profile never need `workflow.set`.
 

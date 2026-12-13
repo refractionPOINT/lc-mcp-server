@@ -364,6 +364,20 @@ var toolAnnotations = map[string]Annotation{
 	"workflow_policy_get":        read(),                  // workflow_policy hive record
 	"workflow_policy_set":        destroy().Idem(),        // workflow_policy hive write: grants authority; replacing needs the etag
 	"workflow_policy_delete":     destroy().Idem(),        // workflow_policy hive delete
+	"workflow_list_monitors":     read(),                  // POST monitors: alert codes per workflow (workflow.run.get)
+	"workflow_reconcile_run":     destroy(),               // POST runs/{id}/reconcile: appends an immutable reconciled_* event to an unknown write; expected_seq makes a repeat a conflict
+	"workflow_connection_list":   read(),                  // workflow_connection hive listing: secret references only
+	"workflow_connection_get":    read(),                  // workflow_connection hive record
+	"workflow_connection_set":    destroy().Idem(),        // workflow_connection hive write: changes the credential policies use; replacing needs the etag
+	"workflow_connection_delete": destroy().Idem(),        // workflow_connection hive delete: steps that use it fail closed
+	"workflow_table_list":        read(),                  // workflow_table hive listing: schemas only
+	"workflow_table_get":         read(),                  // workflow_table hive record
+	"workflow_table_set":         destroy().Idem(),        // workflow_table hive write: replacing a schema changes what rows are accepted; needs the etag
+	"workflow_table_delete":      destroy().Idem(),        // workflow_table hive delete
+	"workflow_library_list":      read(),                  // workflow_library hive listing
+	"workflow_library_get":       read(),                  // workflow_library hive record
+	"workflow_library_set":       destroy().Idem(),        // workflow_library hive write: tests gate starts under require_tests; replacing needs the etag
+	"workflow_library_delete":    destroy().Idem(),        // workflow_library hive delete
 	"investigate_authoring_kit":  read(),                  // GET authoring-kit: static schema/guide plus the org's operator catalog and policy; nothing changes
 	"investigate_delete":         destroy(),               // DELETE runs/{id}
 	"investigate_get":            read(),                  // GET runs/{id}[/steps|/events|/case]; events long-poll is still a read
