@@ -223,6 +223,8 @@ var allTools = []string{
 	"workflow_catalog", "workflow_validate", "workflow_simulate", "workflow_import_story", "workflow_start_run", "workflow_list_runs",
 	"workflow_get_run", "workflow_decide", "workflow_cancel_run", "workflow_list", "workflow_get", "workflow_set", "workflow_delete",
 	"workflow_policy_list", "workflow_policy_get", "workflow_policy_set", "workflow_policy_delete", "workflow_rollback", "workflow_replay_run",
+	"workflow_recover_run", "workflow_signal_run", "workflow_impact", "workflow_operations", "workflow_list_reviews", "workflow_add_review",
+	"workflow_decide_review", "workflow_check_connection",
 }
 
 func TestEveryToolIsRegisteredClassifiedAndInAProfile(t *testing.T) {

@@ -347,6 +347,14 @@ var toolAnnotations = map[string]Annotation{
 	"workflow_decide":            destroy().Open(),        // POST runs/{id}/decision: approving releases real actions; approval ids are single use
 	"workflow_cancel_run":        destroy(),               // POST runs/{id}/cancel: terminal
 	"workflow_replay_run":        write().Idem(),          // POST runs/{id}/replay: offline re-simulation of the run's exact definition; nothing runs or is stored; gated by workflow.set
+	"workflow_recover_run":       destroy().Open(),        // POST runs/{id}/recover: resumes a failed run past a failed read/transform step; real actions follow; expected_seq makes a repeat a conflict
+	"workflow_signal_run":        destroy().Open(),        // POST runs/{id}/signal: the data becomes a waiting signal step's output and the run goes on to real actions
+	"workflow_impact":            write(),                 // POST impact: batch mocked simulation, nothing runs or is stored; gated by workflow.set and spends the run quota, so not repeated
+	"workflow_operations":        read(),                  // POST operations: run counts by workflow and state (workflow.run.get)
+	"workflow_list_reviews":      read(),                  // POST reviews/search: a revision's review events (workflow.get)
+	"workflow_add_review":        write(),                 // POST reviews: appends a review event; discussion only, never a policy
+	"workflow_decide_review":     write(),                 // POST reviews/decide: records a reviewer's decision; never writes a policy
+	"workflow_check_connection":  write().Open(),          // POST connections/check: fixed read-only provider check through a granted connection; spends the run quota
 	"workflow_list":              read(),                  // workflow hive listing
 	"workflow_get":               read(),                  // workflow hive record
 	"workflow_set":               destroy().Idem(),        // workflow hive write; replacing needs the etag; changes the digest so new runs stop until the policy is updated
