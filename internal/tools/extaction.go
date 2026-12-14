@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -66,8 +67,24 @@ type ExtAction struct {
 	AnyOf [][]string
 }
 
+var (
+	extActionsMu sync.RWMutex
+	extActions   = map[string]ExtAction{}
+)
+
+// ExtActionFor returns the declaration of an extension action tool.
+func ExtActionFor(name string) (ExtAction, bool) {
+	extActionsMu.RLock()
+	defer extActionsMu.RUnlock()
+	a, ok := extActions[name]
+	return a, ok
+}
+
 // RegisterExtAction registers an extension action tool.
 func RegisterExtAction(a ExtAction) {
+	extActionsMu.Lock()
+	extActions[a.Name] = a
+	extActionsMu.Unlock()
 	options := []mcp.ToolOption{mcp.WithDescription(a.Description), mcp.WithReadOnlyHintAnnotation(a.ReadOnly)}
 	for _, p := range a.Params {
 		property := []mcp.PropertyOption{mcp.Description(p.Description)}
@@ -271,7 +288,7 @@ var ErrExtensionOutcomeUnknown = errors.New("the request was sent once and no an
 
 const (
 	// extensionNoRetryHeader asks the gateway, the bridge and the extension manager for at most one delivery
-	// (lc_api-go endpoint_ExtensionRequest).
+	// on the extension request route.
 	extensionNoRetryHeader = "X-LC-No-Retry"
 	// extensionDeliveryUncertain is the gateway's and the extension manager's code for a no-retry request whose
 	// single attempt brought no answer back.

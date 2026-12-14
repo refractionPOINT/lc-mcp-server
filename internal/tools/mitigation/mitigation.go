@@ -178,6 +178,7 @@ func init() {
 		a.Description += common
 		tools.RegisterExtAction(a)
 	}
+	registerRecordTools()
 	hive.RegisterProductRecordTools(hive.ProductRecordTools{
 		Profile:     profile,
 		Hive:        "mitigation",

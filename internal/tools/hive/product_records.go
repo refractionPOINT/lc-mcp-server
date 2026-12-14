@@ -90,9 +90,9 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 		Profile:     p.Profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool(p.SetTool,
-			mcp.WithDescription(fmt.Sprintf("%s Create a %s or replace its data. The hive validates the record and refuses it with the problems. Replacing keeps the record's metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if the record changed since it was read.%s", p.About, p.Noun, p.GetTool, tail)),
+			mcp.WithDescription(fmt.Sprintf("%s Create a %s or replace its data, or (without data) only enable, disable, tag or comment an existing one. The hive validates the record and refuses it with the problems. Replacing keeps the record's metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if the record changed since it was read.%s", p.About, p.Noun, p.GetTool, tail)),
 			mcp.WithString("name", mcp.Required(), mcp.Description(fmt.Sprintf("The %s's record name.", p.Noun))),
-			mcp.WithObject("data", mcp.Required(), mcp.Description(fmt.Sprintf("The %s, as the hive stores it.", p.Noun))),
+			mcp.WithObject("data", mcp.Description(fmt.Sprintf("The %s, as the hive stores it. Omit to change only enabled, tags or comment.", p.Noun))),
 			mcp.WithString("etag", mcp.Description("Optional: the etag read with the record; the write is refused if the record changed since.")),
 			WithMetadataOverrideParams(),
 			mcp.WithReadOnlyHintAnnotation(false),
@@ -178,8 +178,8 @@ func RegisterProductConfigTools(p ProductConfigTools) {
 		Profile:     p.Profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool(p.SetTool,
-			mcp.WithDescription(fmt.Sprintf("%s Write the configuration record. The extension validates the whole configuration and refuses it with the problems. An existing record keeps its metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if someone saved the record since it was read.%s", p.About, p.GetTool, tail)),
-			mcp.WithObject("data", mcp.Required(), mcp.Description("The whole configuration, as the record stores it.")),
+			mcp.WithDescription(fmt.Sprintf("%s Write the configuration record, or (without data) only enable, disable, tag or comment it. The extension validates the whole configuration and refuses it with the problems. An existing record keeps its metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if someone saved the record since it was read.%s", p.About, p.GetTool, tail)),
+			mcp.WithObject("data", mcp.Description("The whole configuration, as the record stores it. Omit to change only enabled, tags or comment.")),
 			mcp.WithString("etag", mcp.Description("Optional: the etag read with the record; the write is refused if the record changed since.")),
 			WithMetadataOverrideParams(),
 			mcp.WithReadOnlyHintAnnotation(false),
@@ -229,9 +229,13 @@ func getProductRecord(org *lc.Organization, hiveName, name, noun string) (*mcp.C
 }
 
 func setProductRecord(org *lc.Organization, hiveName, name, noun string, args map[string]interface{}) (*mcp.CallToolResult, error) {
-	data, ok := args["data"].(map[string]interface{})
-	if !ok || data == nil {
-		return tools.ErrorResult("data is required and must be an object"), nil
+	var data map[string]interface{}
+	if v, present := args["data"]; present && v != nil {
+		d, ok := v.(map[string]interface{})
+		if !ok {
+			return tools.ErrorResult("data must be an object"), nil
+		}
+		data = d
 	}
 	etag := ""
 	if v, present := args["etag"]; present && v != nil {
@@ -244,6 +248,19 @@ func setProductRecord(org *lc.Organization, hiveName, name, noun string, args ma
 	overrides, err := ParseMetadataOverrides(args)
 	if err != nil {
 		return tools.ErrorResult(err.Error()), nil
+	}
+	if data == nil {
+		// Metadata only: enable, disable, tag or comment the record without rewriting its data.
+		if overrides.IsEmpty() {
+			return tools.ErrorResult("give data, or at least one of enabled, tags or comment"), nil
+		}
+		err := SetRecordMetadataIf(org, hiveName, org.GetOID(), name, etag, func(existing lc.UsrMtd) lc.UsrMtd {
+			return MergeUsrMtd(existing, overrides)
+		})
+		if err != nil {
+			return tools.ErrorResultf("failed to update the metadata of %s %q: %v", noun, name, err), nil
+		}
+		return tools.SuccessResult(map[string]interface{}{"written": name, "hive": hiveName, "metadata_only": true}), nil
 	}
 	warning, err := SetRecord(org, RecordWrite{HiveName: hiveName, Key: name, Data: lc.Dict(data), Overrides: overrides, ETag: etag})
 	if err != nil {

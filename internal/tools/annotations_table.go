@@ -268,6 +268,7 @@ var toolAnnotations = map[string]Annotation{
 	"deception_list_decoys":          read(),                  // ext list read; never returns decoy secrets
 	"deception_list_drops":           read(),                  // ext list_drops read; no secret values
 	"deception_list_hits":            read(),                  // ext list_hits read from the extension's own record
+	"deception_get_fleet_summary":    read(),
 	"deception_list_hosts":           read(),                  // ext list_hosts read
 	"deception_list_kinds":           read(),                  // ext list_kinds static kinds, library and readers
 	"deception_list_readers":         read(),                  // ext list_readers read
@@ -476,31 +477,33 @@ var toolAnnotations = map[string]Annotation{
 	"mailsec_test_connection":         destroy().Idem().Open(), // POST connections/{record}/test probes provider (Google/M365); include_watch=true replaces a real push watch at the provider (overwrite of third-party state)
 	"mailsec_validate_rule":           read(),                  // POST rules/validate checks candidate rule without saving
 	// --- mitigation (ext-mitigation; every action impersonated) ---
-	"mitigation_approve":              destroy().Idem().Open(), // ext approve applies the proposal to hosts through the sensor, canaries first; digest-bound, a repeat is refused
-	"mitigation_audit":                write().Open(),          // ext audit tasks up to 50 sensors in audit mode (changes nothing on the host); new audit each call
-	"mitigation_delete_record":        destroy().Idem(),        // hive DELETE mitigation record; the engine then removes it from hosts; irreversible
-	"mitigation_get_authoring_kit":    read(),                  // ext authoring_kit static language description
-	"mitigation_get_catalog":          read(),                  // ext catalog read
-	"mitigation_get_catalog_status":   read(),                  // ext catalog_status read
-	"mitigation_get_config":           read(),                  // hive GET extension_config/ext-mitigation
-	"mitigation_get_exposure":         read(),                  // ext exposure read (pages the vulnerability extension)
-	"mitigation_get_exposure_summary": read(),                  // ext exposure_summary read
-	"mitigation_get_pipeline":         read(),                  // ext pipeline read
-	"mitigation_get_record":           read(),                  // hive GET mitigation record
-	"mitigation_get_status":           read(),                  // ext status read
-	"mitigation_list_proposals":       read(),                  // ext proposals read
-	"mitigation_list_records":         read(),                  // hive list mitigation, paged
-	"mitigation_promote":              destroy().Open(),        // ext promote moves monitoring hosts to enforce (blocking starts on the hosts)
-	"mitigation_propose":              write().Open(),          // ext propose creates a proposal (nothing applied until approved) and notifies through ext-feedback; new proposal each call
-	"mitigation_reject":               destroy().Idem(),        // ext reject ends a proposal (terminal); digest-bound, a repeat is refused
-	"mitigation_remove":               destroy().Idem().Open(), // ext remove tasks hosts to undo the mitigation; repeat finds nothing left
-	"mitigation_request_draft":        write().Open(),          // ext request_draft queues a drafting run of the org's AI agent (a third-party model; counts against the daily allowance)
-	"mitigation_request_precheck":     write().Open(),          // ext request_precheck starts a check by the org's AI agent (a third-party model; counts against the daily allowance)
-	"mitigation_set_config":           destroy().Idem(),        // hive SET extension_config/ext-mitigation replaces the configuration (mode, scope, rollout, AI); same data repeat is a no-op
-	"mitigation_set_record":           destroy().Idem(),        // hive SET mitigation record creates or replaces it (an active record lets the engine change hosts once approved); same data repeat is a no-op
-	"mitigation_test_monitor":         write().Open(),          // ext test_monitor tasks sensors to run the monitor's harmless probe; new test each call
-	"mitigation_tick":                 destroy().Open(),        // ext tick runs the periodic passes now (rollout waves apply to hosts, expiry and removals undo)
-	"mitigation_validate_record":      read(),                  // ext validate checks a record; nothing is written
+	"mitigation_approve":                destroy().Idem().Open(), // ext approve applies the proposal to hosts through the sensor, canaries first; digest-bound, a repeat is refused
+	"mitigation_audit":                  write().Open(),          // ext audit tasks up to 50 sensors in audit mode (changes nothing on the host); new audit each call
+	"mitigation_delete_record":          destroy().Idem(),        // hive DELETE mitigation record; the engine then removes it from hosts; irreversible
+	"mitigation_get_authoring_kit":      read(),                  // ext authoring_kit static language description
+	"mitigation_get_catalog":            read(),                  // ext catalog read
+	"mitigation_get_catalog_status":     read(),                  // ext catalog_status read
+	"mitigation_get_config":             read(),                  // hive GET extension_config/ext-mitigation
+	"mitigation_get_exposure":           read(),                  // ext exposure read (pages the vulnerability extension)
+	"mitigation_get_exposure_summary":   read(),                  // ext exposure_summary read
+	"mitigation_get_pipeline":           read(),                  // ext pipeline read
+	"mitigation_get_record":             read(),                  // hive GET mitigation record
+	"mitigation_get_status":             read(),                  // ext status read
+	"mitigation_list_proposals":         read(),                  // ext proposals read
+	"mitigation_list_records":           read(),                  // hive list mitigation, paged
+	"mitigation_promote":                destroy().Open(),        // ext promote moves monitoring hosts to enforce (blocking starts on the hosts)
+	"mitigation_propose":                write().Open(),          // ext propose creates a proposal (nothing applied until approved) and notifies through ext-feedback; new proposal each call
+	"mitigation_reject":                 destroy().Idem(),        // ext reject ends a proposal (terminal); digest-bound, a repeat is refused
+	"mitigation_remove":                 destroy().Idem().Open(), // ext remove tasks hosts to undo the mitigation; repeat finds nothing left
+	"mitigation_request_draft":          write().Open(),          // ext request_draft queues a drafting run of the org's AI agent (a third-party model; counts against the daily allowance)
+	"mitigation_request_precheck":       write().Open(),          // ext request_precheck starts a check by the org's AI agent (a third-party model; counts against the daily allowance)
+	"mitigation_set_config":             destroy().Idem(),        // hive SET extension_config/ext-mitigation replaces the configuration (mode, scope, rollout, AI); same data repeat is a no-op
+	"mitigation_set_record":             destroy().Idem(),        // hive SET mitigation record creates or replaces it (an active record lets the engine change hosts once approved); same data repeat is a no-op
+	"mitigation_install_catalog_record": destroy().Idem(),
+	"mitigation_set_record_status":      destroy().Idem(),
+	"mitigation_test_monitor":           write().Open(),   // ext test_monitor tasks sensors to run the monitor's harmless probe; new test each call
+	"mitigation_tick":                   destroy().Open(), // ext tick runs the periodic passes now (rollout waves apply to hosts, expiry and removals undo)
+	"mitigation_validate_record":        read(),           // ext validate checks a record; nothing is written
 	// --- payloads ---
 	"create_payload": destroy().Idem(), // org.CreatePayloadFromReader POSTs payload/{oid}/{name} then PUTs; no exists check so it overwrites a same-named payload
 	"delete_payload": destroy().Idem(), // org.DeletePayload permanently deletes the named payload
