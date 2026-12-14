@@ -62,6 +62,32 @@ var toolAnnotations = map[string]Annotation{
 	"terminate_ai_session":       destroy().Idem(), // org.AI().TerminateSession cancels a running session; repeat is no-op
 	// --- api ---
 	"lc_call_tool": destroy().Open(), // Dispatcher via tools.CallTool to any registered tool; per-target scope check but worst case mutating+open world
+	// --- appcontrol (ext-app-control: Application Control and Network Control) ---
+	"app_control_allow_observations":      write(),          // ext allow_observations writes app_control_rule allow (and installer) records for the selection; additive, dry_run returns the plan only; plan_digest guards the apply
+	"app_control_delete_policy":           destroy().Idem(), // hive DELETE app_control_policy record; irreversible
+	"app_control_delete_rule":             destroy().Idem(), // hive DELETE app_control_rule record (removing a deny rule loosens enforcement); irreversible
+	"app_control_get_observation":         read(),           // ext get_observation read
+	"app_control_get_observation_summary": read(),           // ext get_observation_summary read
+	"app_control_get_policy":              read(),           // hive GET app_control_policy record
+	"app_control_get_readiness":           read(),           // ext get_readiness read (estimate over observations)
+	"app_control_get_rule":                read(),           // hive GET app_control_rule record
+	"app_control_get_status":              read(),           // ext get_status reads the org's ext-exfil config; changes nothing
+	"app_control_list_observation_hosts":  read(),           // ext list_observation_hosts keyset-paged read
+	"app_control_list_observations":       read(),           // ext list_observations keyset-paged read
+	"app_control_list_policies":           read(),           // hive list app_control_policy, paged
+	"app_control_list_rules":              read(),           // hive list app_control_rule, paged
+	"app_control_list_signers":            read(),           // ext list_signers keyset-paged read
+	"app_control_set_observation_status":  destroy().Idem(), // ext set_observation_status overwrites the triage status of the selection; same args converge
+	"app_control_set_policy":              destroy().Idem(), // hive SET app_control_policy creates or replaces a policy (mode/stance decide what is blocked on the fleet); same data repeat is a no-op
+	"app_control_set_rule":                destroy().Idem(), // hive SET app_control_rule creates or replaces a rule; same data repeat is a no-op
+	"network_control_delete_policy":       destroy().Idem(), // hive DELETE network_control_policy record (preview); irreversible
+	"network_control_delete_rule":         destroy().Idem(), // hive DELETE network_control_rule record (preview); irreversible
+	"network_control_get_policy":          read(),           // hive GET network_control_policy record
+	"network_control_get_rule":            read(),           // hive GET network_control_rule record
+	"network_control_list_policies":       read(),           // hive list network_control_policy, paged
+	"network_control_list_rules":          read(),           // hive list network_control_rule, paged
+	"network_control_set_policy":          destroy().Idem(), // hive SET network_control_policy creates or replaces a policy (preview); same data repeat is a no-op
+	"network_control_set_rule":            destroy().Idem(), // hive SET network_control_rule creates or replaces a rule (preview); same data repeat is a no-op
 	// --- artifacts ---
 	"get_artifact":   read(), // GET of artifact metadata/signed URL, or ExportArtifact download; no state change
 	"list_artifacts": read(), // GenericGETRequest insight/{oid}/artifacts listing only
@@ -230,6 +256,34 @@ var toolAnnotations = map[string]Annotation{
 	"search_hosts":        read(), // Pure read via org.ListSensors + client-side glob; LC-internal
 	"test_tool":           read(), // Returns static OK payload; no API call
 	"wait_sensor_online":  read(), // Pure read via polls sensor.IsOnline (read only) up to 300s; LC-internal
+	// --- deception (ext-deception) ---
+	"deception_create_drop":          write().Open(),          // ext create_drop mints a new drop each call; a redirect_url is checked with Google Web Risk; sent once
+	"deception_delete_drop":          destroy().Idem(),        // ext delete_drop stops a drop's alerts for good; not reversible, idempotent
+	"deception_deploy":               destroy().Idem().Open(), // ext deploy converges rules and other extensions' entries (apply_pack overwrites shipped rules) and places decoys on endpoints through the sensor; idempotent
+	"deception_draft_drop_document":  read(),                  // ext draft_drop_document generates content only; nothing stored
+	"deception_get_config":           read(),                  // hive GET extension_config/ext-deception
+	"deception_get_coverage":         read(),                  // ext coverage read
+	"deception_get_drop":             read(),                  // ext get_drop read; returns the drop's paste value (a secret), so it is left out of deception_readonly
+	"deception_get_uninstall_status": read(),                  // ext uninstall_status read; never starts or changes an uninstall
+	"deception_list_decoys":          read(),                  // ext list read; never returns decoy secrets
+	"deception_list_drops":           read(),                  // ext list_drops read; no secret values
+	"deception_list_hits":            read(),                  // ext list_hits read from the extension's own record
+	"deception_list_hosts":           read(),                  // ext list_hosts read
+	"deception_list_kinds":           read(),                  // ext list_kinds static kinds, library and readers
+	"deception_list_readers":         read(),                  // ext list_readers read
+	"deception_list_test_paths":      read(),                  // ext list_test_paths read
+	"deception_list_test_runs":       read(),                  // ext list_test_runs read
+	"deception_plan":                 read(),                  // ext plan is read-only (what deploy would do)
+	"deception_remove_decoys":        destroy().Idem().Open(), // ext remove deletes decoy files from hosts through the sensor; repeat finds nothing left
+	"deception_restore_rules":        destroy().Idem(),        // ext restore_rules overwrites the named shipped D&R rule records (an edit is lost) and enables them
+	"deception_rollout_status":       read(),                  // ext rollout_status read from the extension's own record
+	"deception_rotate_decoys":        destroy().Open(),        // ext rotate retires decoys and plants new ones with new secrets on hosts; each call rotates again
+	"deception_rotate_drop":          destroy().Idem(),        // ext rotate_drop gives the drop a new secret; compare-and-set on version so a repeat is refused
+	"deception_set_config":           destroy().Idem(),        // hive SET extension_config/ext-deception replaces the configuration (policies, templates, allowlists, drops); same data repeat is a no-op
+	"deception_test_fire":            write().Open(),          // ext test_fire plants test decoys on sensors and fires them; hits are synthetic; sent once
+	"deception_uninstall":            destroy().Idem().Open(), // ext uninstall removes every decoy from hosts, the rules, other extensions' entries and the adapter; repeat reports status
+	"deception_update_drop":          destroy().Idem().Open(), // ext update_drop overwrites label/memo/state/mode/redirect/document; compare-and-set on version; a redirect_url is checked with Google Web Risk
+	"deception_verify_decoys":        write().Open(),          // ext verify tasks sensors to re-hash decoys; changes nothing on hosts, starts new verifications each call
 	// --- feedback ---
 	"add_feedback_channel":      write(),          // Feedback().AddChannel appends to ext-feedback hive config; errors if name exists; only stores config
 	"list_feedback_channels":    read(),           // Feedback().ListChannels reads hive config only
@@ -421,6 +475,32 @@ var toolAnnotations = map[string]Annotation{
 	"mailsec_revise_verdict":          destroy().Idem(),        // POST messages/{uuid}/verdict overwrites the message verdict and appends audited revision; applied:false when unchanged
 	"mailsec_test_connection":         destroy().Idem().Open(), // POST connections/{record}/test probes provider (Google/M365); include_watch=true replaces a real push watch at the provider (overwrite of third-party state)
 	"mailsec_validate_rule":           read(),                  // POST rules/validate checks candidate rule without saving
+	// --- mitigation (ext-mitigation; every action impersonated) ---
+	"mitigation_approve":              destroy().Idem().Open(), // ext approve applies the proposal to hosts through the sensor, canaries first; digest-bound, a repeat is refused
+	"mitigation_audit":                write().Open(),          // ext audit tasks up to 50 sensors in audit mode (changes nothing on the host); new audit each call
+	"mitigation_delete_record":        destroy().Idem(),        // hive DELETE mitigation record; the engine then removes it from hosts; irreversible
+	"mitigation_get_authoring_kit":    read(),                  // ext authoring_kit static language description
+	"mitigation_get_catalog":          read(),                  // ext catalog read
+	"mitigation_get_catalog_status":   read(),                  // ext catalog_status read
+	"mitigation_get_config":           read(),                  // hive GET extension_config/ext-mitigation
+	"mitigation_get_exposure":         read(),                  // ext exposure read (pages the vulnerability extension)
+	"mitigation_get_exposure_summary": read(),                  // ext exposure_summary read
+	"mitigation_get_pipeline":         read(),                  // ext pipeline read
+	"mitigation_get_record":           read(),                  // hive GET mitigation record
+	"mitigation_get_status":           read(),                  // ext status read
+	"mitigation_list_proposals":       read(),                  // ext proposals read
+	"mitigation_list_records":         read(),                  // hive list mitigation, paged
+	"mitigation_promote":              destroy().Open(),        // ext promote moves monitoring hosts to enforce (blocking starts on the hosts)
+	"mitigation_propose":              write().Open(),          // ext propose creates a proposal (nothing applied until approved) and notifies through ext-feedback; new proposal each call
+	"mitigation_reject":               destroy().Idem(),        // ext reject ends a proposal (terminal); digest-bound, a repeat is refused
+	"mitigation_remove":               destroy().Idem().Open(), // ext remove tasks hosts to undo the mitigation; repeat finds nothing left
+	"mitigation_request_draft":        write().Open(),          // ext request_draft queues a drafting run of the org's AI agent (a third-party model; counts against the daily allowance)
+	"mitigation_request_precheck":     write().Open(),          // ext request_precheck starts a check by the org's AI agent (a third-party model; counts against the daily allowance)
+	"mitigation_set_config":           destroy().Idem(),        // hive SET extension_config/ext-mitigation replaces the configuration (mode, scope, rollout, AI); same data repeat is a no-op
+	"mitigation_set_record":           destroy().Idem(),        // hive SET mitigation record creates or replaces it (an active record lets the engine change hosts once approved); same data repeat is a no-op
+	"mitigation_test_monitor":         write().Open(),          // ext test_monitor tasks sensors to run the monitor's harmless probe; new test each call
+	"mitigation_tick":                 destroy().Open(),        // ext tick runs the periodic passes now (rollout waves apply to hosts, expiry and removals undo)
+	"mitigation_validate_record":      read(),                  // ext validate checks a record; nothing is written
 	// --- payloads ---
 	"create_payload": destroy().Idem(), // org.CreatePayloadFromReader POSTs payload/{oid}/{name} then PUTs; no exists check so it overwrites a same-named payload
 	"delete_payload": destroy().Idem(), // org.DeletePayload permanently deletes the named payload

@@ -672,6 +672,141 @@ email_security_readonly:
   - cloudsec_entity_sightings
   - cloudsec_entity_activity
 
+deception:
+  # Deception (ext-deception): configuration, plan and deploy, decoys and hosts, coverage, test-fire, hits, readers, drops and uninstall.
+  - deception_list_kinds
+  - deception_plan
+  - deception_deploy
+  - deception_rollout_status
+  - deception_restore_rules
+  - deception_list_decoys
+  - deception_list_hosts
+  - deception_verify_decoys
+  - deception_rotate_decoys
+  - deception_remove_decoys
+  - deception_get_coverage
+  - deception_test_fire
+  - deception_list_test_runs
+  - deception_list_test_paths
+  - deception_list_hits
+  - deception_list_readers
+  - deception_uninstall
+  - deception_get_uninstall_status
+  - deception_create_drop
+  - deception_list_drops
+  - deception_get_drop
+  - deception_update_drop
+  - deception_rotate_drop
+  - deception_delete_drop
+  - deception_draft_drop_document
+  - deception_get_config
+  - deception_set_config
+
+deception_readonly:
+  # Deception reads: configuration, plan, coverage, decoys, hosts, tests, hits, readers and drops. No writes, and no drop paste values (deception_get_drop).
+  - deception_list_kinds
+  - deception_plan
+  - deception_rollout_status
+  - deception_list_decoys
+  - deception_list_hosts
+  - deception_get_coverage
+  - deception_list_test_runs
+  - deception_list_test_paths
+  - deception_list_hits
+  - deception_list_readers
+  - deception_get_uninstall_status
+  - deception_list_drops
+  - deception_draft_drop_document
+  - deception_get_config
+
+mitigation:
+  # Mitigations (ext-mitigation): exposure, catalog, records, validation, proposals and their decisions, monitoring, removal and configuration.
+  - mitigation_get_status
+  - mitigation_get_pipeline
+  - mitigation_list_proposals
+  - mitigation_get_catalog
+  - mitigation_get_catalog_status
+  - mitigation_get_exposure
+  - mitigation_get_exposure_summary
+  - mitigation_get_authoring_kit
+  - mitigation_validate_record
+  - mitigation_audit
+  - mitigation_propose
+  - mitigation_approve
+  - mitigation_reject
+  - mitigation_test_monitor
+  - mitigation_promote
+  - mitigation_remove
+  - mitigation_request_precheck
+  - mitigation_request_draft
+  - mitigation_tick
+  - mitigation_list_records
+  - mitigation_get_record
+  - mitigation_set_record
+  - mitigation_get_config
+  - mitigation_set_config
+
+mitigation_readonly:
+  # Mitigations reads: status, pipeline, proposals, catalog, exposure, authoring kit, record validation, records and configuration.
+  - mitigation_get_status
+  - mitigation_get_pipeline
+  - mitigation_list_proposals
+  - mitigation_get_catalog
+  - mitigation_get_catalog_status
+  - mitigation_get_exposure
+  - mitigation_get_exposure_summary
+  - mitigation_get_authoring_kit
+  - mitigation_validate_record
+  - mitigation_list_records
+  - mitigation_get_record
+  - mitigation_get_config
+
+app_control:
+  # Application Control and Network Control (ext-app-control): policies and rules (four hives), event-collection status, Observations and allowing observed applications.
+  - app_control_get_status
+  - app_control_list_observations
+  - app_control_get_observation
+  - app_control_list_observation_hosts
+  - app_control_get_observation_summary
+  - app_control_get_readiness
+  - app_control_list_signers
+  - app_control_set_observation_status
+  - app_control_allow_observations
+  - app_control_list_policies
+  - app_control_get_policy
+  - app_control_set_policy
+  - app_control_delete_policy
+  - app_control_list_rules
+  - app_control_get_rule
+  - app_control_set_rule
+  - app_control_delete_rule
+  - network_control_list_policies
+  - network_control_get_policy
+  - network_control_set_policy
+  - network_control_delete_policy
+  - network_control_list_rules
+  - network_control_get_rule
+  - network_control_set_rule
+  - network_control_delete_rule
+
+app_control_readonly:
+  # Application Control and Network Control reads: policies, rules, status and Observations.
+  - app_control_get_status
+  - app_control_list_observations
+  - app_control_get_observation
+  - app_control_list_observation_hosts
+  - app_control_get_observation_summary
+  - app_control_get_readiness
+  - app_control_list_signers
+  - app_control_list_policies
+  - app_control_get_policy
+  - app_control_list_rules
+  - app_control_get_rule
+  - network_control_list_policies
+  - network_control_get_policy
+  - network_control_list_rules
+  - network_control_get_rule
+
 investigation_engine:
   # Only defined when the server runs with INVESTIGATION_ENGINE_ENABLED=true (internal/tools/featuregate.go).
   # Investigation Engine: write plan templates (always saved as drafts), dry-run them on past alerts,
