@@ -333,7 +333,10 @@ func RegisterRunLCQLQueryFree() {
 
 			// Validate the LCQL query before executing
 			if valid, errMsg := tools.ValidateLCQLQuery(org, preparedQuery); !valid {
-				return tools.ErrorResultf("invalid LCQL query: %s", errMsg), nil
+				// The positions in a parse error count in preparedQuery, which may
+				// start with the default time range added above; report them in
+				// the query the caller wrote.
+				return tools.ErrorResultf("invalid LCQL query: %s", relocateLCQLErrorToCallerQuery(errMsg, query, preparedQuery)), nil
 			}
 
 			// Create query request with cursor-based pagination
