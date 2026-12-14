@@ -12,22 +12,25 @@ import (
 
 	// Import tool packages to trigger init() registration
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/admin"
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/ai"        // AI-powered generation tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/api"       // Generic API access tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/artifacts" // Artifact tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cases"     // Case management tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cloudsec"  // Cloud Security (CNAPP) tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/config"    // Platform configuration tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/ai"         // AI-powered generation tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/api"        // Generic API access tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/appcontrol" // Application Control and Network Control tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/artifacts"  // Artifact tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cases"      // Case management tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cloudsec"   // Cloud Security (CNAPP) tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/config"     // Platform configuration tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/core"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/deception" // Deception tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/feedback"  // Feedback request tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/forensics" // Forensics and YARA tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/historical"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/hive" // Hive storage tools (cloud sensors, playbooks, etc.)
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/investigation"
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/mailsec"  // Email Security tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/payloads" // Payload management tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/pricing"  // Pricing tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/replay"   // D&R rule testing and replay tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/mailsec"    // Email Security tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/mitigation" // Mitigations tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/payloads"   // Payload management tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/pricing"    // Pricing tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/replay"     // D&R rule testing and replay tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/response"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/rules"         // Detection engineering tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/schemas"       // Event schema tools

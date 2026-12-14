@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -233,6 +234,12 @@ func postRecordData(org *lc.Organization, hiveName, partitionKey, key string, da
 // hives that have them (playbook, ai_skill, ai_agent, app), while the endpoint
 // itself takes the metadata as a JSON blob and forwards it verbatim.
 func SetRecordMetadata(org *lc.Organization, hiveName, partitionKey, key string, mutate func(existing lc.UsrMtd) lc.UsrMtd) error {
+	return SetRecordMetadataIf(org, hiveName, partitionKey, key, "", mutate)
+}
+
+// SetRecordMetadataIf is SetRecordMetadata conditional on the record's etag: with a non-empty etag the write is
+// refused (an ETAG_MISMATCH error, nothing written) when the record no longer carries it.
+func SetRecordMetadataIf(org *lc.Organization, hiveName, partitionKey, key, etag string, mutate func(existing lc.UsrMtd) lc.UsrMtd) error {
 	if hiveName == "" {
 		return errors.New("hive name is required")
 	}
@@ -258,6 +265,9 @@ func SetRecordMetadata(org *lc.Organization, hiveName, partitionKey, key string,
 		return err
 	}
 
+	if etag != "" && existing.SysMtd.Etag != etag {
+		return errors.New("ETAG_MISMATCH: the record changed since it was read")
+	}
 	req := lc.Dict{"usr_mtd": mutate(existing.UsrMtd)}
 	// Guard against a concurrent change between the read and the write; the
 	// endpoint ignores an empty etag.
@@ -305,4 +315,34 @@ func briefArg(args map[string]interface{}) bool {
 func withBriefParam(indexFields string) mcp.ToolOption {
 	return mcp.WithBoolean("brief",
 		mcp.Description(fmt.Sprintf("If true, keep only %s in each record's data and drop the rest of the payload. Metadata is unaffected. Use this to find the record you want, then fetch it in full.", indexFields)))
+}
+
+// CreateOnlyEtag is the etag that makes a write create a record that must not exist yet: on a missing record
+// the hive accepts it, on an existing one it matches no stored etag and the write is refused
+// (the hive's own create-only etag).
+const CreateOnlyEtag = "create-only: the record must not exist"
+
+// WriteRecordExact writes a record of the organization's own partition: its data and, when usrMtd is not nil,
+// its whole metadata (nil keeps the stored metadata). A non-empty etag makes the write conditional.
+func WriteRecordExact(org *lc.Organization, hiveName, key string, data lc.Dict, usrMtd *lc.UsrMtd, etag string) error {
+	if !hiveNameRe.MatchString(hiveName) {
+		return errors.New("invalid hive name")
+	}
+	if err := tools.ValidateHiveRecordKey(key); err != nil {
+		return err
+	}
+	return postRecordData(org, hiveName, org.GetOID(), key, data, usrMtd, etag)
+}
+
+// IsEtagMismatch reports whether a write was refused because the record changed since it was read (or exists,
+// for a create-only write).
+func IsEtagMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rest lc.RESTError
+	if errors.As(err, &rest) && rest.StatusCode() == http.StatusConflict {
+		return true
+	}
+	return strings.Contains(err.Error(), "ETAG_MISMATCH")
 }

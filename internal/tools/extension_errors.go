@@ -52,12 +52,22 @@ const (
 // which extension the refusal names: the one in the error text when it names
 // one, else extName.
 func ClassifyExtensionError(extName string, err error) (ExtensionErrorKind, string) {
-	var rest lc.RESTError
-	if err == nil || !errors.As(err, &rest) {
+	if err == nil {
 		return ExtensionErrorOther, extName
 	}
-	text := rest.Error()
-	switch rest.StatusCode() {
+	var text string
+	var status int
+	var rest lc.RESTError
+	var sent *ExtensionHTTPError
+	switch {
+	case errors.As(err, &rest):
+		text, status = rest.Error(), rest.StatusCode()
+	case errors.As(err, &sent):
+		text, status = sent.Error(), sent.Status
+	default:
+		return ExtensionErrorOther, extName
+	}
+	switch status {
 	case http.StatusBadRequest:
 		if m := extensionNotSubscribedRe.FindStringSubmatch(text); m != nil {
 			if m[1] != "" {
