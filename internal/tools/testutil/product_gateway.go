@@ -75,6 +75,21 @@ func (g *ProductGateway) Reply(action string, status int, body interface{}) {
 	g.actions[action] = func(map[string]interface{}) (int, interface{}) { return status, body }
 }
 
+// ReplyFunc sets a handler for an extension action. It runs under the gateway's lock, so it may call only the
+// *Locked methods.
+func (g *ProductGateway) ReplyFunc(action string, h func(data map[string]interface{}) (int, interface{})) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.actions[action] = h
+}
+
+// SetEtagLocked changes a stored record's etag, as another writer would; call it only from a ReplyFunc handler.
+func (g *ProductGateway) SetEtagLocked(hive, key, etag string) {
+	if rec, ok := g.records[hive+"/"+key]; ok {
+		rec["sys_mtd"] = map[string]interface{}{"etag": etag}
+	}
+}
+
 // Route sets the answer to a GET of path (escaped, without the /v1 prefix).
 func (g *ProductGateway) Route(path string, body interface{}) {
 	g.mu.Lock()

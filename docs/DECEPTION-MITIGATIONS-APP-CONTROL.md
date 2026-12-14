@@ -45,7 +45,8 @@ this server. Then:
   it. If its answer is lost, the tool says the outcome is unknown; read the
   current state before trying again.
 - **Compare-and-set.** Every record `set` tool takes the `etag` its `get` tool
-  returned and refuses the write if the record changed in between.
+  returned; with it, the write is refused if the record changed in between
+  (without it, the write replaces the record).
 - **Metadata only.** A record or configuration `set` tool called without `data`
   changes only `enabled`, `tags` or `comment`, and leaves the data as it is.
 - **Validation.** The hive and the extension validate every record. A refused

@@ -140,6 +140,48 @@ func TestInstallCatalogRecordReportsARecordThatChanged(t *testing.T) {
 	assert.Empty(t, writes)
 }
 
+// The catalog state moved between the first look and the re-check after the record was read: nothing is written.
+func TestInstallCatalogRecordReportsAStateThatChanged(t *testing.T) {
+	g := catalogGateway(t, "update_available")
+	g.Seed(recordHive, "cve-1", map[string]interface{}{"title": "old", "status": "draft"}, nil, "e1")
+	calls := 0
+	g.ReplyFunc("catalog_status", func(map[string]interface{}) (int, interface{}) {
+		calls++
+		state := "update_available"
+		if calls > 1 {
+			state = "edited"
+		}
+		return http.StatusOK, map[string]interface{}{"data": []interface{}{map[string]interface{}{"id": "cve-1", "state": state}}}
+	})
+	res, body, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-1"})
+	require.False(t, res.IsError, text)
+	assert.Equal(t, "changed", body["outcome"])
+	assert.Equal(t, 2, calls)
+	_, writes := g.Snapshot()
+	assert.Empty(t, writes)
+}
+
+// Someone wrote the record between the read and the update: the hive refuses the write over the etag read.
+func TestInstallCatalogRecordReportsARecordWrittenMeanwhile(t *testing.T) {
+	g := catalogGateway(t, "update_available")
+	g.Seed(recordHive, "cve-1", map[string]interface{}{"title": "old", "status": "draft"}, nil, "e1")
+	calls := 0
+	g.ReplyFunc("catalog_status", func(map[string]interface{}) (int, interface{}) {
+		calls++
+		if calls > 1 {
+			g.SetEtagLocked(recordHive, "cve-1", "e2")
+		}
+		return http.StatusOK, map[string]interface{}{"data": []interface{}{map[string]interface{}{"id": "cve-1", "state": "update_available"}}}
+	})
+	res, body, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-1"})
+	require.False(t, res.IsError, text)
+	assert.Equal(t, "changed", body["outcome"])
+	_, writes := g.Snapshot()
+	require.Len(t, writes, 1, "the write was attempted over the etag read")
+	assert.Equal(t, "e1", writes[0].Etag)
+	assert.Equal(t, "old", g.Record(recordHive, "cve-1")["data"].(map[string]interface{})["title"], "the record is untouched")
+}
+
 func TestInstallCatalogRecordRefusesAnUnknownID(t *testing.T) {
 	g := catalogGateway(t, "new")
 	res, _, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-2"})

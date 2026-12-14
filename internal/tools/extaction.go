@@ -297,6 +297,8 @@ const (
 	maxExtensionRequestBytes = 8 << 20
 	// maxExtensionResponseBytes bounds the answer a write reads.
 	maxExtensionResponseBytes = 16 << 20
+	// maxExtensionErrorBytes bounds the refusal text a write reports.
+	maxExtensionErrorBytes = 4 << 10
 )
 
 // extensionRequestTimeout is longer than the gateway's own 10 minute budget for an extension request, so the
@@ -351,18 +353,22 @@ func ExtensionRequestOnce(ctx context.Context, org *lc.Organization, extension, 
 		if readErr != nil {
 			return nil, fmt.Errorf("%w (reading the answer failed: %v)", ErrExtensionOutcomeUnknown, readErr)
 		}
-		if len(raw) > maxExtensionResponseBytes {
-			return nil, fmt.Errorf("the extension's answer exceeded %d bytes; the request was processed", maxExtensionResponseBytes)
-		}
 		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && org.RefreshJWT(0) != "" {
 			continue
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
+			// A refusal says nothing about the request having been processed, however large its body.
 			text := strings.TrimSpace(string(raw))
+			if len(text) > maxExtensionErrorBytes {
+				text = text[:maxExtensionErrorBytes] + "…"
+			}
 			if strings.Contains(text, extensionDeliveryUncertain) {
 				return nil, fmt.Errorf("%w (%s)", ErrExtensionOutcomeUnknown, text)
 			}
 			return nil, &ExtensionHTTPError{Status: response.StatusCode, Body: text}
+		}
+		if len(raw) > maxExtensionResponseBytes {
+			return nil, fmt.Errorf("the extension's answer exceeded %d bytes; the request was processed", maxExtensionResponseBytes)
 		}
 		out := lc.Dict{}
 		if len(strings.TrimSpace(string(raw))) == 0 {
