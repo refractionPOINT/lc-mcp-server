@@ -110,8 +110,57 @@ func TestFleetSummaryWithholdsOrgsWithoutAIAgentOperate(t *testing.T) {
 	assert.Nil(t, body["rollups"], "rollups over withheld organizations are dropped")
 	assert.Equal(t, true, body["rollups_withheld"])
 	skipped := body["skipped"].(map[string]interface{})
-	assert.Equal(t, float64(2), skipped["ai_agent_operate_denied"])
+	assert.Equal(t, float64(1), skipped["ai_agent_operate_denied"], "one organization withheld, counted once")
 	assert.Equal(t, float64(0), skipped["lookup_failed"], "the board's own skipped counts are kept")
+}
+
+// A denied organization on another page is named nowhere on this one, but the scope-wide numbers count it.
+func TestFleetSummaryWithholdsScopeNumbersWhenAnyVisibleOrgIsDenied(t *testing.T) {
+	const allowed, offPage = "aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000003"
+	g := testutil.NewProductGateway(t, fakeAPI, exttest.OID)
+	g.Route("who", map[string]interface{}{"user_perms": map[string]interface{}{
+		allowed: []interface{}{"ai_agent.operate", "ext.request"},
+		offPage: []interface{}{"ext.request"},
+	}})
+	g.Route(fleetRoute, map[string]interface{}{
+		"orgs":              []interface{}{map[string]interface{}{"oid": allowed, "name": "A"}},
+		"order":             []interface{}{allowed, offPage},
+		"pending":           []interface{}{offPage},
+		"not_subscribed":    []interface{}{offPage},
+		"unavailable_sites": []interface{}{map[string]interface{}{"site": "eu", "org_count": float64(2), "oids": []interface{}{allowed, offPage}}},
+		"rollups":           map[string]interface{}{"orgs": float64(2)},
+		"total_orgs":        float64(2),
+		"matched":           float64(2),
+		"sites":             []interface{}{map[string]interface{}{"site": "eu", "org_count": float64(2)}},
+		"next_cursor":       allowed,
+	})
+	res, body, text := runTool(t, true, "deception_get_fleet_summary", map[string]interface{}{"limit": float64(1)})
+	require.False(t, res.IsError, text)
+	assert.NotContains(t, text, offPage)
+	assert.Len(t, body["orgs"], 1)
+	assert.Equal(t, []interface{}{allowed}, body["order"])
+	assert.Empty(t, body["pending"])
+	assert.Empty(t, body["not_subscribed"])
+	site := body["unavailable_sites"].([]interface{})[0].(map[string]interface{})
+	assert.Equal(t, []interface{}{allowed}, site["oids"])
+	assert.Equal(t, float64(1), site["org_count"])
+	for _, key := range []string{"rollups", "total_orgs", "matched", "sites"} {
+		assert.NotContains(t, body, key)
+	}
+	assert.Equal(t, true, body["rollups_withheld"])
+	assert.Equal(t, allowed, body["next_cursor"], "paging is untouched")
+}
+
+func TestFleetSummaryUntouchedWhenEveryVisibleOrgAllows(t *testing.T) {
+	const allowed = "aaaaaaaa-0000-0000-0000-000000000001"
+	g := testutil.NewProductGateway(t, fakeAPI, exttest.OID)
+	g.Route("who", map[string]interface{}{"user_perms": map[string]interface{}{allowed: []interface{}{"ai_agent.operate"}}})
+	g.Route(fleetRoute, map[string]interface{}{"orgs": []interface{}{map[string]interface{}{"oid": allowed}}, "rollups": map[string]interface{}{"orgs": float64(1)}, "total_orgs": float64(1)})
+	res, body, text := runTool(t, true, "deception_get_fleet_summary", map[string]interface{}{})
+	require.False(t, res.IsError, text)
+	assert.Contains(t, body, "rollups")
+	assert.Equal(t, float64(1), body["total_orgs"])
+	assert.NotContains(t, body, "rollups_withheld")
 }
 
 func TestDeceptionConfigIsTheExtensionConfigRecord(t *testing.T) {

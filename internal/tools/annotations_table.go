@@ -268,7 +268,7 @@ var toolAnnotations = map[string]Annotation{
 	"deception_list_decoys":          read(),                  // ext list read; never returns decoy secrets
 	"deception_list_drops":           read(),                  // ext list_drops read; no secret values
 	"deception_list_hits":            read(),                  // ext list_hits read from the extension's own record
-	"deception_get_fleet_summary":    read(),
+	"deception_get_fleet_summary":    read(),                  // GET deception/fleet/summary across orgs the token sees; read-only
 	"deception_list_hosts":           read(),                  // ext list_hosts read
 	"deception_list_kinds":           read(),                  // ext list_kinds static kinds, library and readers
 	"deception_list_readers":         read(),                  // ext list_readers read
@@ -499,11 +499,11 @@ var toolAnnotations = map[string]Annotation{
 	"mitigation_request_precheck":       write().Open(),          // ext request_precheck starts a check by the org's AI agent (a third-party model; counts against the daily allowance)
 	"mitigation_set_config":             destroy().Idem(),        // hive SET extension_config/ext-mitigation replaces the configuration (mode, scope, rollout, AI); same data repeat is a no-op
 	"mitigation_set_record":             destroy().Idem(),        // hive SET mitigation record creates or replaces it (an active record lets the engine change hosts once approved); same data repeat is a no-op
-	"mitigation_install_catalog_record": destroy().Idem(),
-	"mitigation_set_record_status":      destroy().Idem(),
-	"mitigation_test_monitor":           write().Open(),   // ext test_monitor tasks sensors to run the monitor's harmless probe; new test each call
-	"mitigation_tick":                   destroy().Open(), // ext tick runs the periodic passes now (rollout waves apply to hosts, expiry and removals undo)
-	"mitigation_validate_record":        read(),           // ext validate checks a record; nothing is written
+	"mitigation_install_catalog_record": destroy().Idem(),        // writes a mitigation record (create-only, or over the etag read); the same call again finds it current
+	"mitigation_set_record_status":      destroy().Idem(),        // rewrites data.status over the etag read; draft removes it from hosts; same status is a no-op
+	"mitigation_test_monitor":           write().Open(),          // ext test_monitor tasks sensors to run the monitor's harmless probe; new test each call
+	"mitigation_tick":                   destroy().Open(),        // ext tick runs the periodic passes now (rollout waves apply to hosts, expiry and removals undo)
+	"mitigation_validate_record":        read(),                  // ext validate checks a record; nothing is written
 	// --- payloads ---
 	"create_payload": destroy().Idem(), // org.CreatePayloadFromReader POSTs payload/{oid}/{name} then PUTs; no exists check so it overwrites a same-named payload
 	"delete_payload": destroy().Idem(), // org.DeletePayload permanently deletes the named payload

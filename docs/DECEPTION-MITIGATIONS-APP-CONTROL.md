@@ -40,13 +40,16 @@ this server. Then:
 
 ## How writes behave
 
-- **Sent once.** An extension write (a deploy, an approval, a drop, a test fire)
-  is delivered at most once: nothing between the server and the extension resends
-  it. If its answer is lost, the tool says the outcome is unknown; read the
-  current state before trying again.
+- **Sent once.** The server sends an extension write (a deploy, an approval, a
+  drop, a test fire) once and asks every hop on the way not to resend it (where a
+  region's services support that request). It resends only after the gateway
+  refused the credential, before forwarding anything. A server error, a timeout or
+  a lost delivery is reported as an unknown outcome, not a failure: the write may
+  have happened. Read the current state before sending it again.
 - **Compare-and-set.** Every record `set` tool takes the `etag` its `get` tool
   returned; with it, the write is refused if the record changed in between
-  (without it, the write replaces the record).
+  (without it, the write replaces the record). The hive checks the etag only
+  against a stored record: a record deleted since it was read is created again.
 - **Metadata only.** A record or configuration `set` tool called without `data`
   changes only `enabled`, `tags` or `comment`, and leaves the data as it is.
 - **Validation.** The hive and the extension validate every record. A refused
@@ -72,9 +75,11 @@ this server. Then:
 | `deception_get_fleet_summary` | The cross-tenant board, one row per organization the credential can see |
 
 The board covers every organization the calling credential can see, so use a
-user credential; an organization API key sees one organization. Rows of
-organizations that have not granted `ai_agent.operate` are withheld, and the
-rollups are then dropped too (`rollups_withheld`).
+user credential; an organization API key sees one organization. Organizations
+that have not granted `ai_agent.operate` are withheld: their rows and their ids.
+While any organization the credential can see has not granted it, the scope-wide
+numbers (`rollups`, `total_orgs`, `matched`, `sites`) are withheld on every page
+(`rollups_withheld`), since they may count organizations on other pages.
 
 ## Mitigations
 

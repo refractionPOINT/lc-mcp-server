@@ -182,6 +182,40 @@ func TestInstallCatalogRecordReportsARecordWrittenMeanwhile(t *testing.T) {
 	assert.Equal(t, "old", g.Record(recordHive, "cve-1")["data"].(map[string]interface{})["title"], "the record is untouched")
 }
 
+// The first create-only write landed but its answer was lost and the SDK resent it: the resend fails against
+// the record it created. The record holds exactly what was sent, so the outcome is installed, not exists.
+func TestInstallCatalogRecordRecognisesItsOwnResentWrite(t *testing.T) {
+	g := catalogGateway(t, "new")
+	g.Seed(recordHive, "cve-1", map[string]interface{}{"title": "Block it", "status": "draft", "action": map[string]interface{}{"kind": "x"}}, nil, "e1")
+	res, body, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-1"})
+	require.False(t, res.IsError, text)
+	assert.Equal(t, "installed", body["outcome"])
+}
+
+func TestSetRecordStatusRefusesARecordChangedMeanwhile(t *testing.T) {
+	g := testutil.NewProductGateway(t, fakeAPI, exttest.OID)
+	g.Seed(recordHive, "cve-1", map[string]interface{}{"title": "t", "status": "draft"}, nil, "e1")
+	g.BeforeWriteLocked = func(testutil.HiveWrite) { g.SetEtagLocked(recordHive, "cve-1", "e2") }
+	res, _, text := run(t, "mitigation_set_record_status", map[string]interface{}{"id": "cve-1", "status": "active"})
+	require.True(t, res.IsError)
+	assert.Contains(t, text, "changed since it was read")
+	assert.Equal(t, "draft", g.Record(recordHive, "cve-1")["data"].(map[string]interface{})["status"])
+}
+
+// The hive checks an etag only against a stored record (outside the Workflows hives): a record deleted between
+// the read and the write is created again. The tool says so in its description; this pins the behaviour.
+func TestSetRecordStatusOverADeletedRecordCreatesIt(t *testing.T) {
+	g := testutil.NewProductGateway(t, fakeAPI, exttest.OID)
+	g.Seed(recordHive, "cve-1", map[string]interface{}{"title": "t", "status": "draft"}, nil, "e1")
+	g.BeforeWriteLocked = func(testutil.HiveWrite) { g.DeleteLocked(recordHive, "cve-1") }
+	res, _, text := run(t, "mitigation_set_record_status", map[string]interface{}{"id": "cve-1", "status": "active"})
+	require.False(t, res.IsError, text)
+	assert.Equal(t, "active", g.Record(recordHive, "cve-1")["data"].(map[string]interface{})["status"])
+	reg, ok := tools.GetTool("mitigation_set_record_status")
+	require.True(t, ok)
+	assert.Contains(t, reg.ToolSchema().Description, "a record deleted meanwhile would be created again")
+}
+
 func TestInstallCatalogRecordRefusesAnUnknownID(t *testing.T) {
 	g := catalogGateway(t, "new")
 	res, _, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-2"})

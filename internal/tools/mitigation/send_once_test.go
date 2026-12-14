@@ -60,15 +60,41 @@ func TestSendOnceUnauthorizedIsNotResentWithoutANewToken(t *testing.T) {
 	assert.EqualValues(t, 1, sent, "without a refreshed token the write is not sent again")
 }
 
+func TestSendOnceServerErrorsAreUnknownOutcomes(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusRequestTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			_, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"upstream timed out"}`))
+			})
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, tools.ErrExtensionOutcomeUnknown), err.Error())
+			assert.Contains(t, err.Error(), "upstream timed out", "the gateway's text is kept")
+			assert.EqualValues(t, 1, sent)
+		})
+	}
+}
+
+// A 401 from behind the gateway (an lc_error_code) means the request was forwarded: never resent, whatever
+// the token.
+func TestSendOnceBackendUnauthorizedIsNotResent(t *testing.T) {
+	_, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"lc_error_code:UNAUTHORIZED_ACL_TAG - denied"}`))
+	})
+	require.Error(t, err)
+	assert.EqualValues(t, 1, sent)
+}
+
 func TestSendOnceLargeRefusalIsARefusal(t *testing.T) {
 	_, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
+		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(strings.Repeat("x", 17<<20)))
 	})
 	require.Error(t, err)
 	var httpErr *tools.ExtensionHTTPError
 	require.True(t, errors.As(err, &httpErr), err.Error())
-	assert.Equal(t, http.StatusBadGateway, httpErr.Status)
+	assert.Equal(t, http.StatusBadRequest, httpErr.Status)
 	assert.NotContains(t, err.Error(), "processed", "a refusal is never reported as processed")
 	assert.Less(t, len(err.Error()), 8<<10, "the refusal text is bounded")
 	assert.EqualValues(t, 1, sent)

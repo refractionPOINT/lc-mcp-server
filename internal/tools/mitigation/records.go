@@ -1,7 +1,9 @@
 package mitigation
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -62,7 +64,7 @@ func registerRecordTools() {
 		Profile:     profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool("mitigation_set_record_status",
-			mcp.WithDescription("Activate a draft mitigation record, or put an active one back to draft: reads the record and writes it back with only data.status changed, conditional on the etag read, so a change made meanwhile is refused instead of lost. An active record can be proposed (mitigation_propose); putting it back to draft makes the engine remove it from every host. Activating needs mitigation.activate (draft to active, nothing else changed) or mitigation.set and sensor.task. Returns id, status and outcome (changed or unchanged), and a warning when the record is disabled (the engine treats it as a draft until it is enabled)."+common),
+			mcp.WithDescription("Activate a draft mitigation record, or put an active one back to draft: reads the record and writes it back with only data.status changed, conditional on the etag read, so a change made meanwhile is refused instead of lost (a record deleted meanwhile would be created again: the hive checks the etag only against a stored record). An active record can be proposed (mitigation_propose); putting it back to draft makes the engine remove it from every host. Activating needs mitigation.activate (draft to active, nothing else changed) or mitigation.set and sensor.task; putting an active record back to draft needs mitigation.set and sensor.task. Returns id, status and outcome (changed or unchanged), and a warning when the record is disabled (the engine treats it as a draft until it is enabled)."+common),
 			mcp.WithString("id", mcp.Required(), mcp.Description("The mitigation id (its record name).")),
 			mcp.WithString("status", mcp.Required(), mcp.Description("active or draft.")),
 			mcp.WithReadOnlyHintAnnotation(false),
@@ -164,6 +166,11 @@ func installCatalogRecord(org *lc.Organization, id string, replaceEdited bool) (
 			mtd.Tags = []string{tag}
 		}
 		if err := hive.WriteRecordExact(org, recordHive, id, data, &mtd, hive.CreateOnlyEtag); err != nil {
+			if hive.IsEtagMismatch(err) && storedDataIs(org, id, data) {
+				// The SDK resent a write that had landed: the record holds exactly what was sent.
+				result["outcome"] = "installed"
+				return tools.SuccessResult(result), nil
+			}
 			if hive.IsEtagMismatch(err) {
 				result["outcome"] = "exists"
 				return tools.SuccessResult(result), nil
@@ -208,6 +215,10 @@ func installCatalogRecord(org *lc.Organization, id string, replaceEdited bool) (
 	}
 	mtd.Tags = tags
 	if err := hive.WriteRecordExact(org, recordHive, id, data, &mtd, current.SysMtd.Etag); err != nil {
+		if hive.IsEtagMismatch(err) && storedDataIs(org, id, data) {
+			result["outcome"] = "updated"
+			return tools.SuccessResult(result), nil
+		}
 		if hive.IsEtagMismatch(err) {
 			result["outcome"] = "changed"
 			return tools.SuccessResult(result), nil
@@ -235,7 +246,11 @@ func setRecordStatus(org *lc.Organization, id, status string) (*mcp.CallToolResu
 	}
 	data["status"] = status
 	// Data only: the hive keeps the stored metadata (enabled, tags, comment, expiry) as it is.
-	if err := hive.WriteRecordExact(org, recordHive, id, data, nil, current.SysMtd.Etag); err != nil {
+	err = hive.WriteRecordExact(org, recordHive, id, data, nil, current.SysMtd.Etag)
+	if err != nil && hive.IsEtagMismatch(err) && storedDataIs(org, id, data) {
+		err = nil
+	}
+	if err != nil {
 		if hive.IsEtagMismatch(err) {
 			return tools.ErrorResultf("record %q changed since it was read; nothing was written: read it again", id), nil
 		}
@@ -246,4 +261,17 @@ func setRecordStatus(org *lc.Organization, id, status string) (*mcp.CallToolResu
 		out["warning"] = fmt.Sprintf("record %q is disabled: the engine treats it as a draft until it is enabled (mitigation_set_record with enabled true)", id)
 	}
 	return tools.SuccessResult(out), nil
+}
+
+// storedDataIs reports whether the record now holds exactly data. A conditional write the SDK resent after its
+// answer was lost fails ETAG_MISMATCH against its own first attempt; reading the record back tells that apart
+// from a write made by someone else.
+func storedDataIs(org *lc.Organization, id string, data lc.Dict) bool {
+	current, err := hive.NewClient(org).Get(lc.HiveArgs{HiveName: recordHive, PartitionKey: org.GetOID(), Key: id})
+	if err != nil {
+		return false
+	}
+	want, err1 := json.Marshal(data)
+	got, err2 := json.Marshal(current.Data)
+	return err1 == nil && err2 == nil && bytes.Equal(want, got)
 }

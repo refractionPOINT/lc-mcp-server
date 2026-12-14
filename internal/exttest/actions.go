@@ -54,7 +54,8 @@ func SampleArgs(a tools.ExtAction) (args, want map[string]interface{}) {
 //   - the arguments reach the extension as the request data, under the action's name, and nothing else does;
 //   - the caller's token rides as the impersonator exactly when the action declares it;
 //   - a read may be resent by the SDK, a write asks for at-most-once delivery and is sent exactly once even
-//     when the gateway fails, and a lost delivery is reported as an unknown outcome, not a failure;
+//     when the gateway fails; a server error or a lost delivery is reported as an unknown outcome, and a 4xx
+//     as the refusal it is;
 //   - an unknown argument, a wrong type, a missing required parameter and an unmet "give a or b" are refused
 //     before anything is sent.
 //
@@ -112,9 +113,21 @@ func AssertActionsWellFormed(t *testing.T, api *testutil.FakeAPI, ext string) {
 					g.Reply(a.Action, http.StatusBadGateway, map[string]interface{}{"error": "upstream failed"})
 					res := call(t, name, args)
 					require.True(t, res.IsError)
+					// A server error can come after the write was forwarded: its outcome is unknown, not a failure.
+					assert.Contains(t, text(res), "sent once and no answer came back")
 					assert.Contains(t, text(res), "upstream failed")
 					calls, _ := g.Snapshot()
-					assert.Len(t, calls, 1, "a failed write must not be resent")
+					assert.Len(t, calls, 1, "a write is never resent")
+				})
+				t.Run("write_refusal_is_a_refusal", func(t *testing.T) {
+					g := testutil.NewProductGateway(t, api, OID)
+					g.Reply(a.Action, http.StatusBadRequest, map[string]interface{}{"error": "bad proposal"})
+					res := call(t, name, args)
+					require.True(t, res.IsError)
+					assert.Contains(t, text(res), "bad proposal")
+					assert.NotContains(t, text(res), "sent once and no answer came back")
+					calls, _ := g.Snapshot()
+					assert.Len(t, calls, 1)
 				})
 				t.Run("lost_delivery_is_unknown_outcome", func(t *testing.T) {
 					g := testutil.NewProductGateway(t, api, OID)

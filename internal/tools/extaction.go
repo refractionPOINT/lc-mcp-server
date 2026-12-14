@@ -353,17 +353,20 @@ func ExtensionRequestOnce(ctx context.Context, org *lc.Organization, extension, 
 		if readErr != nil {
 			return nil, fmt.Errorf("%w (reading the answer failed: %v)", ErrExtensionOutcomeUnknown, readErr)
 		}
-		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && org.RefreshJWT(0) != "" {
+		// Resent only when the gateway refused the credential itself, before forwarding anything. A 401 carrying an
+		// lc_error_code comes from behind the gateway (the request reached the backend), so it is never resent.
+		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && !strings.Contains(string(raw), "lc_error_code:") && org.RefreshJWT(0) != "" {
 			continue
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
-			// A refusal says nothing about the request having been processed, however large its body.
 			text := strings.TrimSpace(string(raw))
 			if len(text) > maxExtensionErrorBytes {
 				text = text[:maxExtensionErrorBytes] + "…"
 			}
-			if strings.Contains(text, extensionDeliveryUncertain) {
-				return nil, fmt.Errorf("%w (%s)", ErrExtensionOutcomeUnknown, text)
+			// A server error or a timeout can come after the request was forwarded (a gateway pod dying mid-request,
+			// a load balancer timing out first): the write may have happened. Only a 4xx is a refusal.
+			if strings.Contains(text, extensionDeliveryUncertain) || response.StatusCode >= 500 || response.StatusCode == http.StatusRequestTimeout {
+				return nil, fmt.Errorf("%w (%d: %s)", ErrExtensionOutcomeUnknown, response.StatusCode, text)
 			}
 			return nil, &ExtensionHTTPError{Status: response.StatusCode, Body: text}
 		}

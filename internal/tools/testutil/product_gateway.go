@@ -30,6 +30,9 @@ type ProductGateway struct {
 	records    map[string]map[string]interface{}
 	HiveWrites []HiveWrite
 	HiveCalls  []string
+	// BeforeWriteLocked, when set, runs under the gateway's lock before a record write is applied (to stand in
+	// for another writer); it may call only the *Locked methods.
+	BeforeWriteLocked func(w HiveWrite)
 	// Routes answers any other GET by escaped path (no /v1 prefix), recording its query.
 	routes  map[string]interface{}
 	Queries map[string]url.Values
@@ -83,7 +86,12 @@ func (g *ProductGateway) ReplyFunc(action string, h func(data map[string]interfa
 	g.actions[action] = h
 }
 
-// SetEtagLocked changes a stored record's etag, as another writer would; call it only from a ReplyFunc handler.
+// DeleteLocked removes a stored record, as another writer would; call it only from a *Locked hook.
+func (g *ProductGateway) DeleteLocked(hive, key string) {
+	delete(g.records, hive+"/"+key)
+}
+
+// SetEtagLocked changes a stored record's etag, as another writer would; call it only from a *Locked hook or a ReplyFunc handler.
 func (g *ProductGateway) SetEtagLocked(hive, key, etag string) {
 	if rec, ok := g.records[hive+"/"+key]; ok {
 		rec["sys_mtd"] = map[string]interface{}{"etag": etag}
@@ -225,6 +233,10 @@ func (g *ProductGateway) serve(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal([]byte(um), &wr.UsrMtd)
 		}
 		g.HiveWrites = append(g.HiveWrites, wr)
+		if g.BeforeWriteLocked != nil {
+			g.BeforeWriteLocked(wr)
+			rec, exists = g.records[key]
+		}
 		if kind == "mtd" && !exists {
 			send(404, map[string]string{"error": "lc_error_code:RECORD_NOT_FOUND"})
 			return
@@ -235,12 +247,10 @@ func (g *ProductGateway) serve(w http.ResponseWriter, r *http.Request) {
 				send(409, map[string]string{"error": "lc_error_code:ETAG_MISMATCH"})
 				return
 			}
-		} else if wr.Etag != "" {
-			current := ""
-			if exists {
-				current, _ = rec["sys_mtd"].(map[string]interface{})["etag"].(string)
-			}
-			// The hive refuses a write whose etag the record does not carry.
+		} else if wr.Etag != "" && exists {
+			// As in the hive (outside the Workflows hives), the etag is checked only against a stored record: a
+			// write to a missing record is a plain create.
+			current, _ := rec["sys_mtd"].(map[string]interface{})["etag"].(string)
 			if current != wr.Etag {
 				send(409, map[string]string{"error": "lc_error_code:ETAG_MISMATCH"})
 				return

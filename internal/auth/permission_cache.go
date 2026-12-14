@@ -101,10 +101,24 @@ func (c *PermissionCache) evictOldestLocked() {
 //   - bool: true if the permission is granted, false otherwise
 //   - error: any error encountered during the check
 func (c *PermissionCache) CheckPermission(ctx context.Context, org *lc.Organization, oid, permission string) (bool, error) {
+	whoAmI, err := c.WhoAmI(ctx, org)
+	if err != nil {
+		return false, err
+	}
+	hasPermission := whoAmI.HasPermissionForOrg(oid, permission)
+	c.logger.Debug("Permission check",
+		"oid", oid,
+		"permission", permission,
+		"granted", hasPermission)
+	return hasPermission, nil
+}
+
+// WhoAmI returns the caller's WhoAmI answer, from the cache while it is fresh.
+func (c *PermissionCache) WhoAmI(ctx context.Context, org *lc.Organization) (lc.WhoAmIJsonResponse, error) {
 	// Get auth context to generate cache key
 	authCtx, err := FromContext(ctx)
 	if err != nil {
-		return false, fmt.Errorf("no auth context: %w", err)
+		return lc.WhoAmIJsonResponse{}, fmt.Errorf("no auth context: %w", err)
 	}
 
 	cacheKey := authCtx.CacheKey()
@@ -114,23 +128,16 @@ func (c *PermissionCache) CheckPermission(ctx context.Context, org *lc.Organizat
 	cached, ok := c.cache[cacheKey]
 	if ok && time.Since(cached.cachedAt) < c.ttl {
 		c.mu.RUnlock()
-		hasPermission := cached.whoAmI.HasPermissionForOrg(oid, permission)
-		c.logger.Debug("Permission check (cached)",
-			"oid", oid,
-			"permission", permission,
-			"granted", hasPermission)
-		return hasPermission, nil
+		return cached.whoAmI, nil
 	}
 	c.mu.RUnlock()
 
 	// Cache miss or expired - fetch fresh WhoAmI
-	c.logger.Debug("Fetching WhoAmI for permission check",
-		"oid", oid,
-		"permission", permission)
+	c.logger.Debug("Fetching WhoAmI for permission check")
 
 	whoAmI, err := org.WhoAmI()
 	if err != nil {
-		return false, fmt.Errorf("failed to fetch permissions: %w", err)
+		return lc.WhoAmIJsonResponse{}, fmt.Errorf("failed to fetch permissions: %w", err)
 	}
 
 	// Update cache
@@ -146,13 +153,7 @@ func (c *PermissionCache) CheckPermission(ctx context.Context, org *lc.Organizat
 	}
 	c.mu.Unlock()
 
-	hasPermission := whoAmI.HasPermissionForOrg(oid, permission)
-	c.logger.Debug("Permission check (fresh)",
-		"oid", oid,
-		"permission", permission,
-		"granted", hasPermission)
-
-	return hasPermission, nil
+	return whoAmI, nil
 }
 
 // Invalidate removes a specific entry from the cache
