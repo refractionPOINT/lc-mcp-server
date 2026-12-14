@@ -8,6 +8,9 @@ import (
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
+// velociraptorExtension is the extension the Velociraptor tools call.
+const velociraptorExtension = "ext-velociraptor"
+
 func init() {
 	// Register Velociraptor DFIR tools
 	RegisterListVelociraptorArtifacts()
@@ -34,8 +37,8 @@ func RegisterListVelociraptorArtifacts() {
 			}
 
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-velociraptor", "list", lc.Dict{}, false); err != nil {
-				return tools.ErrorResultf("failed to list velociraptor artifacts: %v", err), nil
+			if err := org.ExtensionRequest(&resp, velociraptorExtension, "list", lc.Dict{}, false); err != nil {
+				return tools.ExtensionErrorResult(velociraptorExtension, err, "failed to list velociraptor artifacts: %v", err), nil
 			}
 
 			return tools.SuccessResult(resp), nil
@@ -74,8 +77,8 @@ func RegisterShowVelociraptorArtifact() {
 			}
 
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-velociraptor", "show", data, false); err != nil {
-				return tools.ErrorResultf("failed to show velociraptor artifact: %v", err), nil
+			if err := org.ExtensionRequest(&resp, velociraptorExtension, "show", data, false); err != nil {
+				return tools.ExtensionErrorResult(velociraptorExtension, err, "failed to show velociraptor artifact: %v", err), nil
 			}
 
 			return tools.SuccessResult(resp), nil
@@ -183,8 +186,8 @@ func RegisterCollectVelociraptorArtifact() {
 			}
 
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-velociraptor", "collect", data, false); err != nil {
-				return tools.ErrorResultf("failed to collect velociraptor artifacts: %v", err), nil
+			if err := org.ExtensionRequest(&resp, velociraptorExtension, "collect", data, false); err != nil {
+				return tools.ExtensionErrorResult(velociraptorExtension, err, "failed to collect velociraptor artifacts: %v", err), nil
 			}
 
 			return tools.SuccessResult(resp), nil

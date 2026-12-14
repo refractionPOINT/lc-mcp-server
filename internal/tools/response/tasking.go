@@ -9,6 +9,9 @@ import (
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
+// reliableTaskingExtension is the extension the reliable tasking tools call.
+const reliableTaskingExtension = "ext-reliable-tasking"
+
 func init() {
 	// Register tasking tools
 	RegisterReliableTasking()
@@ -95,8 +98,8 @@ func RegisterReliableTasking() {
 
 			// Submit reliable task via extension request
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-reliable-tasking", "task", data, false); err != nil {
-				return tools.ErrorResultf("failed to create reliable task: %v", err), nil
+			if err := org.ExtensionRequest(&resp, reliableTaskingExtension, "task", data, false); err != nil {
+				return tools.ExtensionErrorResult(reliableTaskingExtension, err, "failed to create reliable task: %v", err), nil
 			}
 
 			return tools.SuccessResult(resp), nil
@@ -124,8 +127,8 @@ func RegisterListReliableTasks() {
 
 			// List reliable tasks via extension request
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-reliable-tasking", "list", lc.Dict{}, false); err != nil {
-				return tools.ErrorResultf("failed to list reliable tasks: %v", err), nil
+			if err := org.ExtensionRequest(&resp, reliableTaskingExtension, "list", lc.Dict{}, false); err != nil {
+				return tools.ExtensionErrorResult(reliableTaskingExtension, err, "failed to list reliable tasks: %v", err), nil
 			}
 
 			return tools.SuccessResult(resp), nil
@@ -172,8 +175,8 @@ func RegisterDeleteReliableTask() {
 
 			// Delete reliable tasks via extension request (action: untask)
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, "ext-reliable-tasking", "untask", data, false); err != nil {
-				return tools.ErrorResultf("failed to delete reliable task: %v", err), nil
+			if err := org.ExtensionRequest(&resp, reliableTaskingExtension, "untask", data, false); err != nil {
+				return tools.ExtensionErrorResult(reliableTaskingExtension, err, "failed to delete reliable task: %v", err), nil
 			}
 
 			return tools.SuccessResult(resp), nil

@@ -138,7 +138,7 @@ func RegisterRequestFeedbackApproval() {
 
 			var resp lc.Dict
 			if err := org.ExtensionRequest(&resp, feedbackExtensionName, "request_simple_approval", data, false); err != nil {
-				return tools.ErrorResultf("failed to request approval: %v", err), nil
+				return tools.ExtensionErrorResult(feedbackExtensionName, err, "failed to request approval: %v", err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{
@@ -212,7 +212,7 @@ func RegisterRequestFeedbackAck() {
 
 			var resp lc.Dict
 			if err := org.ExtensionRequest(&resp, feedbackExtensionName, "request_acknowledgement", data, false); err != nil {
-				return tools.ErrorResultf("failed to request acknowledgement: %v", err), nil
+				return tools.ExtensionErrorResult(feedbackExtensionName, err, "failed to request acknowledgement: %v", err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{
@@ -281,7 +281,7 @@ func RegisterRequestFeedbackQuestion() {
 
 			var resp lc.Dict
 			if err := org.ExtensionRequest(&resp, feedbackExtensionName, "request_question", data, false); err != nil {
-				return tools.ErrorResultf("failed to request question: %v", err), nil
+				return tools.ExtensionErrorResult(feedbackExtensionName, err, "failed to request question: %v", err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{

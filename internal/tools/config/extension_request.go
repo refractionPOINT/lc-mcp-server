@@ -59,7 +59,7 @@ func RegisterExtensionRequest() {
 
 			resp := lc.Dict{}
 			if err := org.ExtensionRequest(&resp, name, action, lc.Dict(data), impersonate); err != nil {
-				return tools.ErrorResultf("failed to call extension '%s' action '%s': %v", name, action, err), nil
+				return tools.ExtensionErrorResult(name, err, "failed to call extension '%s' action '%s': %v", name, action, err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{
