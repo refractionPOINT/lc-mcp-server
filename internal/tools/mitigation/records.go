@@ -159,7 +159,7 @@ func installCatalogRecord(org *lc.Organization, id string, replaceEdited bool) (
 	if state == "new" {
 		// Always a draft, whatever the catalog entry says: activating is a separate step.
 		data["status"] = "draft"
-		mtd := lc.UsrMtd{Enabled: true}
+		mtd := lc.UsrMtd{Enabled: true, Tags: []string{}}
 		if tag != "" {
 			mtd.Tags = []string{tag}
 		}

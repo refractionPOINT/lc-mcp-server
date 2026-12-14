@@ -164,6 +164,12 @@ The server organizes tools into profiles for different use cases:
 | **cloud_security_readonly** | Read-only Cloud Security | CloudSec reads; local scanning and writes excluded |
 | **email_security** | MailSec | Messages, campaigns, analysis, actions and onboarding diagnostics |
 | **email_security_readonly** | MailSec reads | Messages, coverage and history using mailsec.get; privileged diagnostics and raw EML excluded |
+| **deception** | Deception | Decoys, drops, deployment, coverage, test fires, hits, readers, uninstall and the cross-tenant board; see [docs/DECEPTION-MITIGATIONS-APP-CONTROL.md](docs/DECEPTION-MITIGATIONS-APP-CONTROL.md) |
+| **deception_readonly** | Deception reads | Plan, coverage, decoys, hosts, tests, hits, readers, drops and the board; drop paste values excluded |
+| **mitigation** | Mitigations | CVE exposure, catalog install, records, validation, audits, proposals and approvals, monitoring, promotion, removal and configuration |
+| **mitigation_readonly** | Mitigations reads | Status, pipeline, proposals, catalog, exposure, authoring kit, record validation, records and configuration |
+| **app_control** | Application Control and Network Control (preview) | Observations and their triage, allow rules, readiness, and the policies and rules of both products |
+| **app_control_readonly** | Application and Network Control reads | Observations, readiness, signers, policies and rules |
 | **investigation_engine** (off by default) | Investigation Engine plans and runs | Write investigation plan templates (saved as drafts), dry-run them on past alerts (which rule decided, where it disagreed with analysts, what the AI recommended), start, read and delete runs; available only when the server runs with `INVESTIGATION_ENGINE_ENABLED=true` (without it the profile is undefined, so `MCP_PROFILE=investigation_engine` is rejected at startup as an invalid profile); see [docs/INVESTIGATION-ENGINE.md](docs/INVESTIGATION-ENGINE.md) |
 | **investigation_engine_readonly** (off by default) | Investigation Engine reads | Authoring kit, operator catalog, plan validation, templates and runs |
 | **workflows** (off by default) | Workflows authoring and runs | Language catalog, validation, mocked simulation, story JSON import (draft only), store definitions as drafts with revisions and rollback, start, read, search, replay offline, cancel, recover and signal runs, batch impact simulation, operations summary, monitor alerts, reconciliation of unknown writes, revision reviews and the shared library (tests, canvas, templates). No approval decisions or policy writes. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
@@ -272,7 +278,8 @@ switches the lane needs, and why `cloudsec_code_findings` requires a repository:
 Start with [docs/SECURITY-PRODUCTS.md](docs/SECURITY-PRODUCTS.md) for product
 profiles, exact permissions, pilot setup and a first investigation. The dedicated
 [MailSec guide](docs/MAIL-SECURITY.md) maps message triage and onboarding diagnostics
-to tools. Inspect the client's tool list after connecting; product subscriptions,
+to tools. Deception, Mitigations, Application Control and Network Control have
+[their own guide](docs/DECEPTION-MITIGATIONS-APP-CONTROL.md). Inspect the client's tool list after connecting; product subscriptions,
 permissions and backend capabilities are configured separately.
 
 ## Usage Examples

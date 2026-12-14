@@ -319,7 +319,7 @@ func withBriefParam(indexFields string) mcp.ToolOption {
 
 // CreateOnlyEtag is the etag that makes a write create a record that must not exist yet: on a missing record
 // the hive accepts it, on an existing one it matches no stored etag and the write is refused
-// (legion_config_hive CreateOnlyEtag).
+// (the hive's own create-only etag).
 const CreateOnlyEtag = "create-only: the record must not exist"
 
 // WriteRecordExact writes a record of the organization's own partition: its data and, when usrMtd is not nil,

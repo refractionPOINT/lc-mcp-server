@@ -82,9 +82,9 @@ func actions() []tools.ExtAction {
 				p("limit", integer, "1 to 200 (default 50)."),
 				cursor}},
 		{Name: "mitigation_get_catalog", Action: "catalog", ReadOnly: true,
-			Description: "The mitigation records LimaCharlie ships, with their hashes. Install one with mitigation_set_record as a draft (status draft), tagged lc:catalog-sha256:<first 32 hex of its hash>. Needs mitigation.get."},
+			Description: "The mitigation records LimaCharlie ships, with their hashes. Install or update one with mitigation_install_catalog_record (a new one lands as a draft, tagged lc:catalog-sha256:<first 32 hex of its hash>). Needs mitigation.get."},
 		{Name: "mitigation_get_catalog_status", Action: "catalog_status", ReadOnly: true,
-			Description: "Each catalog record against the org's records: new, update_available, current or edited. Needs mitigation.get."},
+			Description: "Each catalog record against the org's records: new, update_available, current or edited (mitigation_install_catalog_record acts on that state). Needs mitigation.get."},
 		{Name: "mitigation_get_exposure", Action: "exposure", ReadOnly: true, AnyOf: [][]string{{"cve", "id"}},
 			Description: "Hosts exposed to a CVE, or to a mitigation's CVEs, from the vulnerability extension; each host shows, per mitigation covering the CVE, whether the engine would act and why not. Paged. Needs mitigation.get.",
 			Params: []tools.ExtParam{

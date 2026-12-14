@@ -86,11 +86,11 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        p.SetTool,
-		Description: fmt.Sprintf("Create or replace a %s", p.Noun),
+		Description: fmt.Sprintf("Create or replace one %s", p.Noun),
 		Profile:     p.Profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool(p.SetTool,
-			mcp.WithDescription(fmt.Sprintf("%s Create a %s or replace its data, or (without data) only enable, disable, tag or comment an existing one. The hive validates the record and refuses it with the problems. Replacing keeps the record's metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if the record changed since it was read.%s", p.About, p.Noun, p.GetTool, tail)),
+			mcp.WithDescription(fmt.Sprintf("%s Create one %s or replace its data, or (without data) only enable, disable, tag or comment an existing one. The hive validates the record and refuses it with the problems. Replacing keeps the record's metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if the record changed since it was read.%s", p.About, p.Noun, p.GetTool, tail)),
 			mcp.WithString("name", mcp.Required(), mcp.Description(fmt.Sprintf("The %s's record name.", p.Noun))),
 			mcp.WithObject("data", mcp.Description(fmt.Sprintf("The %s, as the hive stores it. Omit to change only enabled, tags or comment.", p.Noun))),
 			mcp.WithString("etag", mcp.Description("Optional: the etag read with the record; the write is refused if the record changed since.")),
@@ -112,7 +112,7 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        p.DeleteTool,
-		Description: fmt.Sprintf("Delete a %s", p.Noun),
+		Description: fmt.Sprintf("Delete one %s", p.Noun),
 		Profile:     p.Profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool(p.DeleteTool,
