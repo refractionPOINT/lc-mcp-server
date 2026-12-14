@@ -40,7 +40,9 @@ func sendOnce(t *testing.T, h http.HandlerFunc) (lc.Dict, error, int64) {
 func TestSendOnceDroppedConnectionIsAnUnknownOutcome(t *testing.T) {
 	_, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, _, herr := w.(http.Hijacker).Hijack()
-		require.NoError(t, herr)
+		if !assert.NoError(t, herr) {
+			return
+		}
 		conn.Close()
 	})
 	require.Error(t, err)
@@ -75,15 +77,56 @@ func TestSendOnceServerErrorsAreUnknownOutcomes(t *testing.T) {
 	}
 }
 
-// A 401 from behind the gateway (an lc_error_code) means the request was forwarded: never resent, whatever
-// the token.
+// sentToken records the bearer token and impersonator token of each request.
+type sentToken struct{ bearer, impersonator string }
+
+func recordTokens(r *http.Request, into *[]sentToken) {
+	_ = r.ParseForm()
+	*into = append(*into, sentToken{bearer: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), impersonator: r.PostForm.Get("impersonator_jwt")})
+}
+
+// A gateway 401 (the credential refused before anything was forwarded) is resent once, with the refreshed token
+// as both the bearer and the impersonator; never a third time.
+func TestSendOnceGatewayUnauthorizedIsResentOnceWithTheNewToken(t *testing.T) {
+	defer tools.SetExtensionJWTRefreshForTest(func(*lc.Organization) string { return "fresh-jwt" })()
+	var tokens []sentToken
+	resp, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
+		recordTokens(r, &tokens)
+		if len(tokens) == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized: token expired"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"ok":true}}`))
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"ok": true}, resp["data"])
+	require.EqualValues(t, 2, sent)
+	assert.NotEqual(t, "fresh-jwt", tokens[0].bearer)
+	assert.Equal(t, sentToken{bearer: "fresh-jwt", impersonator: "fresh-jwt"}, tokens[1])
+
+	tokens = nil
+	_, err, sent = sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
+		recordTokens(r, &tokens)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+	})
+	require.Error(t, err)
+	assert.EqualValues(t, 2, sent, "one resend at most")
+}
+
+// A 401 from behind the gateway (an lc_error_code) means the request was forwarded: never resent, even when a
+// new token is at hand.
 func TestSendOnceBackendUnauthorizedIsNotResent(t *testing.T) {
+	refreshed := false
+	defer tools.SetExtensionJWTRefreshForTest(func(*lc.Organization) string { refreshed = true; return "fresh-jwt" })()
 	_, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"lc_error_code:UNAUTHORIZED_ACL_TAG - denied"}`))
 	})
 	require.Error(t, err)
 	assert.EqualValues(t, 1, sent)
+	assert.False(t, refreshed)
 }
 
 func TestSendOnceLargeRefusalIsARefusal(t *testing.T) {
@@ -121,7 +164,9 @@ func TestSendOnceAnswer(t *testing.T) {
 	resp, err, sent := sendOnce(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "true", r.Header.Get("X-LC-No-Retry"))
 		assert.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "))
-		require.NoError(t, r.ParseForm())
+		if !assert.NoError(t, r.ParseForm()) {
+			return
+		}
 		assert.Equal(t, r.PostForm.Get("impersonator_jwt"), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"approved":true}}`))

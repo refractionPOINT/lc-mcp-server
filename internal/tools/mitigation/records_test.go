@@ -216,6 +216,21 @@ func TestSetRecordStatusOverADeletedRecordCreatesIt(t *testing.T) {
 	assert.Contains(t, reg.ToolSchema().Description, "a record deleted meanwhile would be created again")
 }
 
+// The hive checks an etag only against a stored record (outside the Workflows hives): a record deleted between
+// the read and the update is created again. The description says so; this pins the behaviour.
+func TestInstallCatalogRecordUpdateOverADeletedRecordCreatesIt(t *testing.T) {
+	g := catalogGateway(t, "update_available")
+	g.Seed(recordHive, "cve-1", map[string]interface{}{"title": "old", "status": "active"}, nil, "e1")
+	g.BeforeWriteLocked = func(testutil.HiveWrite) { g.DeleteLocked(recordHive, "cve-1") }
+	res, body, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-1"})
+	require.False(t, res.IsError, text)
+	assert.Equal(t, "updated", body["outcome"])
+	assert.Equal(t, "active", g.Record(recordHive, "cve-1")["data"].(map[string]interface{})["status"])
+	reg, ok := tools.GetTool("mitigation_install_catalog_record")
+	require.True(t, ok)
+	assert.Contains(t, reg.ToolSchema().Description, "a record deleted between the read and the write is created again")
+}
+
 func TestInstallCatalogRecordRefusesAnUnknownID(t *testing.T) {
 	g := catalogGateway(t, "new")
 	res, _, text := run(t, "mitigation_install_catalog_record", map[string]interface{}{"id": "cve-2"})
