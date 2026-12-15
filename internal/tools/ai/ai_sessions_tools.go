@@ -125,11 +125,11 @@ func startSessionOptions(args map[string]interface{}) *lc.StartSessionOptions {
 func RegisterStartAISession() {
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        "start_ai_session",
-		Description: "Start an AI agent session from an ai_agent Hive definition (spends budget)",
+		Description: "Start an AI agent session from an ai_agent Hive definition that uses an Anthropic API key (spends budget)",
 		Profile:     "ai_powered",
 		RequiresOID: true,
 		Schema: mcp.NewTool("start_ai_session",
-			mcp.WithDescription("Start an AI agent session using an ai_agent Hive definition as a template. This spends AI budget."),
+			mcp.WithDescription("Start an AI agent session using an ai_agent Hive definition as a template. This spends AI budget. Only definitions set up with an Anthropic API key (anthropic_secret) can be started here; a definition using another provider, a credentials map, or Amazon Bedrock or Google Vertex credentials is refused and must be started from a D&R rule or the LimaCharlie CLI."),
 			mcp.WithString("definition_name",
 				mcp.Required(),
 				mcp.Description("The ai_agent Hive record key (bare key or hive://ai_agent/<name> form) to use as the session template")),

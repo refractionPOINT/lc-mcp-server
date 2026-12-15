@@ -137,58 +137,29 @@ func TestStartAISessionAgainstSessionManager(t *testing.T) {
 				"prompt":           "triage the detection",
 				"anthropic_secret": "hive://secret/anthropic-key",
 			},
-			"bedrock-agent": {
-				"prompt": "triage the detection",
-				"bedrock": map[string]interface{}{
-					"region":              "us-east-1",
-					"bearer_token_secret": "hive://secret/bedrock-token",
-				},
-			},
 		},
-		secrets: map[string]string{
-			"anthropic-key": "sk-ant-test",
-			"bedrock-token": "bedrock-test-token",
-		},
+		secrets: map[string]string{"anthropic-key": "sk-ant-test"},
 	}
+	fakeAPI.Handle(t, mgr.handler(t))
+	ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, startManagerTestOID)
 
 	tool, ok := tools.GetTool("start_ai_session")
 	require.True(t, ok)
-	text := func(r *mcp.CallToolResult) string { return r.Content[0].(mcp.TextContent).Text }
-
-	for _, c := range []struct {
-		definition string
-		check      func(t *testing.T, body map[string]interface{})
-	}{
-		{
-			definition: "anthropic-agent",
-			check: func(t *testing.T, body map[string]interface{}) {
-				assert.Equal(t, "sk-ant-test", body["anthropic_key"])
-				assert.NotContains(t, body, "credentials")
-			},
-		},
-	} {
-		t.Run(c.definition, func(t *testing.T) {
-			fakeAPI.Handle(t, mgr.handler(t))
-			mgr.mu.Lock()
-			mgr.creates = nil
-			mgr.mu.Unlock()
-			ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, startManagerTestOID)
-
-			result, err := tool.Handler(ctx, map[string]interface{}{"definition_name": c.definition})
-			require.NoError(t, err)
-			if result.IsError {
-				t.Fatalf("start_ai_session failed: %s", text(result))
-			}
-			var out map[string]interface{}
-			require.NoError(t, json.Unmarshal([]byte(text(result)), &out))
-			assert.Equal(t, "sess-1", out["session_id"])
-			assert.Equal(t, "starting", out["status"])
-
-			creates := mgr.createRequests()
-			require.Len(t, creates, 1, "one tool call must send the create once")
-			c.check(t, creates[0])
-		})
+	result, err := tool.Handler(ctx, map[string]interface{}{"definition_name": "anthropic-agent"})
+	require.NoError(t, err)
+	text := result.Content[0].(mcp.TextContent).Text
+	if result.IsError {
+		t.Fatalf("start_ai_session failed: %s", text)
 	}
+	var out map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(text), &out))
+	assert.Equal(t, "sess-1", out["session_id"])
+	assert.Equal(t, "starting", out["status"])
+
+	creates := mgr.createRequests()
+	require.Len(t, creates, 1, "one tool call must send the create once")
+	assert.Equal(t, "sk-ant-test", creates[0]["anthropic_key"])
+	assert.NotContains(t, creates[0], "credentials")
 }
 
 // The SDK forwards only an Anthropic API key. An agent set up another way (here
