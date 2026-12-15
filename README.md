@@ -170,8 +170,6 @@ The server organizes tools into profiles for different use cases:
 | **mitigation_readonly** | Mitigations reads | Status, pipeline, proposals, catalog, exposure, authoring kit, record validation, records and configuration |
 | **app_control** | Application Control and Network Control (preview) | Observations and their triage, allow rules, readiness, and the policies and rules of both products |
 | **app_control_readonly** | Application and Network Control reads | Observations, readiness, signers, policies and rules |
-| **investigation_engine** (off by default) | Investigation Engine plans and runs | Write investigation plan templates (saved as drafts), dry-run them on past alerts (which rule decided, where it disagreed with analysts, what the AI recommended), start, read and delete runs; available only when the server runs with `INVESTIGATION_ENGINE_ENABLED=true` (without it the profile is undefined, so `MCP_PROFILE=investigation_engine` is rejected at startup as an invalid profile); see [docs/INVESTIGATION-ENGINE.md](docs/INVESTIGATION-ENGINE.md) |
-| **investigation_engine_readonly** (off by default) | Investigation Engine reads | Authoring kit, operator catalog, plan validation, templates and runs |
 | **workflows** (off by default) | Workflows authoring and runs | Language catalog, validation, mocked simulation, story JSON import (draft only), store definitions as drafts with revisions and rollback, start, read, search, replay offline, cancel, recover and signal runs, batch impact simulation, operations summary, monitor alerts, reconciliation of unknown writes, revision reviews and the shared library (tests, canvas, templates). No approval decisions or policy writes. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
 | **workflows_readonly** (off by default) | Workflows reads | Definitions with their digests, policies, runs, the operations summary, monitor alerts, revision reviews, the library and shared connection and table schemas |
 | **workflows_approval** (off by default) | Workflow approvals | Inspect the run inbox and approve or deny pending steps |
@@ -840,14 +838,3 @@ limitations under the License.
 ---
 
 **Built with ❤️ for the security community**
-
-Org-authored investigation packs are managed by `investigate_get_pack`,
-`investigate_save_pack` and `investigate_delete_pack` in the investigation
-profile. They use existing Hive permissions `investigation_plan.get/set/del`
-and the `investigation_pack` data envelope `{ "yaml": "<exact source>" }`.
-Save creates only unless supplied the etag read from get; delete requires
-`confirm=true`. Discover resolved managed and org packs with `investigate_packs`.
-
-Validation and initial test validation include `resolved_packs: [{scope, name, version, digest}]`
-for every version-only pack pin, and `ai_rules` (the rules that read an `ask_ai` answer, which decide
-only where the org policy's `ai_may_decide` allows). Trust declarations are not verified analysis.

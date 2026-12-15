@@ -39,7 +39,7 @@ const lifecycle = "Workflow lifecycle (experimental): (1) workflow_catalog for t
 var (
 	// workflowNameRe is the slug of a workflow (legion_config_hive hives/def_workflow.go workflowNameRe).
 	workflowNameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	// idRe is a run or approval id as the gateway accepts it (lc_api-go investigateIDRe).
+	// idRe is a run or approval id as the gateway accepts it.
 	idRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 )
 
@@ -156,8 +156,8 @@ func init() {
 }
 
 // readOnly lists the tools that change nothing and whose gateway route needs only a read permission. The pure routes
-// that the gateway gates with workflow.set (catalog, validate, simulate, import) are classified as writes, like
-// investigate_compare: a read-only OAuth token or the read-only profile must not need workflow.set.
+// that the gateway gates with workflow.set (catalog, validate, simulate, import) are classified as writes:
+// a read-only OAuth token or the read-only profile must not need workflow.set.
 var readOnly = map[string]bool{
 	"workflow_list_runs":    true,
 	"workflow_get_run":      true,
