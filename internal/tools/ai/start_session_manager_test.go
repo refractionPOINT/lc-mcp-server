@@ -219,7 +219,7 @@ func TestStartAISessionExplainsUnsupportedProvider(t *testing.T) {
 	require.True(t, result.IsError)
 	msg := result.Content[0].(mcp.TextContent).Text
 	assert.Contains(t, msg, "Amazon Bedrock credentials")
-	assert.Contains(t, msg, "cannot start sessions with yet")
+	assert.Contains(t, msg, "cannot be started this way; start it from a D&R rule or the LimaCharlie CLI")
 	assert.Empty(t, mgr.createRequests(), "nothing may be sent for an agent the SDK cannot start")
 	for _, r := range fakeAPI.Requests() {
 		assert.NotContains(t, r.Path, "/hive/secret/", "no secret may be read for it")
