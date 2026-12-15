@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -309,6 +311,27 @@ var extensionRequestTimeout = 11 * time.Minute
 // send it.
 var extensionHTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// resendAfter401 reports whether a write's answer allows one resend with a refreshed token: only a 401 from the
+// gateway itself, which refuses the credential before forwarding anything. A 401 carrying an lc_error_code comes
+// from behind the gateway (the request reached the backend), so it is never resent.
+func resendAfter401(status int, body []byte) bool {
+	return status == http.StatusUnauthorized && !bytes.Contains(body, []byte("lc_error_code:"))
+}
+
+// refreshExtensionJWT mints a new token for the organization's credential; "" when it cannot.
+var refreshExtensionJWT = func(org *lc.Organization) string { return org.RefreshJWT(0) }
+
+// SetExtensionJWTRefreshForTest replaces the token refresh ExtensionRequestOnce uses after a gateway 401, and
+// returns a function restoring it. It panics outside a test binary.
+func SetExtensionJWTRefreshForTest(refresh func(org *lc.Organization) string) (restore func()) {
+	if !testing.Testing() {
+		panic("tools.SetExtensionJWTRefreshForTest called outside a test binary")
+	}
+	previous := refreshExtensionJWT
+	refreshExtensionJWT = refresh
+	return func() { refreshExtensionJWT = previous }
+}
+
 // ExtensionRequestOnce sends an extension request at most once: the X-LC-No-Retry header keeps every hop from
 // replaying it, and this client resends only after an explicit 401 (the gateway authenticates before it
 // forwards anything). It is for actions with side effects; reads use org.ExtensionRequest.
@@ -323,11 +346,11 @@ func ExtensionRequestOnce(ctx context.Context, org *lc.Organization, extension, 
 	target := strings.TrimRight(auth.APIRoot(), "/") + "/v1/extension/request/" + url.PathEscape(extension)
 	ctx, cancel := context.WithTimeout(ctx, extensionRequestTimeout)
 	defer cancel()
-	if org.GetCurrentJWT() == "" {
-		org.RefreshJWT(0)
+	jwt := org.GetCurrentJWT()
+	if jwt == "" {
+		jwt = refreshExtensionJWT(org)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		jwt := org.GetCurrentJWT()
 		form := url.Values{"oid": {org.GetOID()}, "action": {action}, "data": {string(encoded)}}
 		if impersonate {
 			form.Set("impersonator_jwt", jwt)
@@ -353,10 +376,11 @@ func ExtensionRequestOnce(ctx context.Context, org *lc.Organization, extension, 
 		if readErr != nil {
 			return nil, fmt.Errorf("%w (reading the answer failed: %v)", ErrExtensionOutcomeUnknown, readErr)
 		}
-		// Resent only when the gateway refused the credential itself, before forwarding anything. A 401 carrying an
-		// lc_error_code comes from behind the gateway (the request reached the backend), so it is never resent.
-		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && !strings.Contains(string(raw), "lc_error_code:") && org.RefreshJWT(0) != "" {
-			continue
+		if attempt == 0 && resendAfter401(response.StatusCode, raw) {
+			if fresh := refreshExtensionJWT(org); fresh != "" {
+				jwt = fresh
+				continue
+			}
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
 			text := strings.TrimSpace(string(raw))
