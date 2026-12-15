@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -79,6 +80,29 @@ func TestStartSessionOptionsMapping(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A list item that is not text, or a list given as something else, is refused
+// rather than dropped: dropping a denied_tools item would loosen the session's
+// restrictions without the caller knowing.
+func TestStartSessionOptionsRefusesNonTextListItems(t *testing.T) {
+	for _, c := range []struct {
+		key   string
+		value interface{}
+		want  string
+	}{
+		{"denied_tools", []interface{}{"Bash", float64(5)}, "denied_tools[1] must be a string"},
+		{"denied_tools", []interface{}{map[string]interface{}{"name": "Bash"}}, "denied_tools[0] must be a string"},
+		{"allowed_tools", []interface{}{"Read", nil}, "allowed_tools[1] must be a string"},
+		{"plugins", []interface{}{true}, "plugins[0] must be a string"},
+		{"denied_tools", "Bash", "denied_tools must be an array of strings"},
+		{"plugins", map[string]interface{}{"lc-essentials": true}, "plugins must be an array of strings"},
+	} {
+		opts, err := startSessionOptions(map[string]interface{}{c.key: c.value})
+		require.Error(t, err, "%s=%v", c.key, c.value)
+		assert.Nil(t, opts)
+		assert.EqualError(t, err, c.want)
+	}
+}
+
 // startGateway answers the start route with status and body, and serves an
 // agent record and a secret on the hive paths so that a tool reading either
 // would be seen doing it.
@@ -138,7 +162,7 @@ func resultText(result *mcp.CallToolResult) string {
 // overrides the caller gave, and reads nothing itself: the organization's
 // datacenter reads the agent and its credentials.
 func TestStartAISessionUsesStartRoute(t *testing.T) {
-	startGateway(t, http.StatusOK, `{"session_id":"sess-1","was_existing":false,"was_debounced":false}`)
+	startGateway(t, http.StatusOK, `{"session_id":"sess-1","was_existing":false,"was_debounced":false,"idempotent_key":"case-42"}`)
 
 	result := callStart(t, map[string]interface{}{
 		"definition_name": "hive://ai_agent/triage-agent",
@@ -166,7 +190,24 @@ func TestStartAISessionUsesStartRoute(t *testing.T) {
 
 	var out map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(resultText(result)), &out))
-	assert.Equal(t, map[string]interface{}{"session_id": "sess-1", "was_existing": false, "was_debounced": false}, out)
+	assert.Equal(t, map[string]interface{}{"session_id": "sess-1", "was_existing": false, "was_debounced": false, "idempotent_key": "case-42"}, out)
+}
+
+// The answer names the key the start was sent with, including the one the tool
+// made when the caller gave none, so a later call can find the same session.
+func TestStartAISessionAnswerNamesIdempotentKey(t *testing.T) {
+	startGateway(t, http.StatusOK, `{"session_id":"sess-1","was_existing":true,"was_debounced":false}`)
+
+	result := callStart(t, map[string]interface{}{"definition_name": "triage-agent"})
+	require.False(t, result.IsError, resultText(result))
+	body := requireOnlyStartRoute(t)
+	sent, _ := body["idempotent_key"].(string)
+	require.NotEmpty(t, sent)
+
+	var out map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(resultText(result)), &out))
+	assert.Equal(t, sent, out["idempotent_key"])
+	assert.Equal(t, startWasExistingMessage, out["message"])
 }
 
 // A start queued behind the agent's running session says so plainly, with no
@@ -204,11 +245,14 @@ func TestStartAISessionRefusalMessages(t *testing.T) {
 		{"forbidden without code", 403, `{"error":"unauthorized"}`, "ai_agent.exec"},
 		{"region", 503, `{"error":"not available yet in this datacenter","code":"unavailable"}`, "not available yet in this organization's region"},
 		{"region without code", 503, `{"error":"not available yet in this datacenter"}`, "not available yet in this organization's region"},
-		{"unconfirmed", 503, `{"error":"the AI agent start was not confirmed and may have happened; a retry with the same idempotent_key returns that session instead of starting another","code":"unavailable"}`, `Call again with idempotent_key "case-42"`},
+		{"unconfirmed", 503, `{"error":"the start was not confirmed: it may have started; retry with the same idempotent_key to get that session instead of a new one","code":"unavailable","outcome_unknown":true,"idempotent_key":"case-42"}`, `may have happened. Call again with idempotent_key "case-42"`},
+		{"rejected, outcome unknown", 400, `{"error":"AI Sessions refused to start the session","code":"rejected","upstream_code":"internal_error","outcome_unknown":true,"idempotent_key":"case-42"}`, `may have happened. Call again with idempotent_key "case-42"`},
+		{"region, keyed", 503, `{"error":"not available yet in this datacenter","code":"unavailable","idempotent_key":"case-42"}`, "not available yet in this organization's region"},
 		{"no answer", 503, `{"error":"AI Sessions did not answer, try again shortly","code":"unavailable"}`, "AI Sessions did not answer"},
 		{"rejected", 400, `{"error":"AI Sessions refused to start the session","code":"rejected","upstream_code":"provider_key_rejected"}`, "AI Sessions code: provider_key_rejected"},
 		{"invalid with detail", 400, `{"error":"overrides.max_turns must be an integer from 1 to 10000","code":"invalid_request"}`, "The request is not valid: overrides.max_turns must be an integer from 1 to 10000."},
-		{"proxy page", 502, `<html>backend-internal-detail</html>`, `may have started. Call again with idempotent_key "case-42"`},
+		{"proxy page", 502, `<html>backend-internal-detail</html>`, `may have happened. Call again with idempotent_key "case-42"`},
+		{"unreadable success", 200, `{"session_id":`, `may have happened. Call again with idempotent_key "case-42"`},
 		{"unknown code", 400, `{"error":"backend-internal-detail","code":"something_new"}`, "HTTP 400, code something_new"},
 	}
 	for _, c := range cases {
@@ -233,6 +277,28 @@ func TestStartAISessionDoesNotRelayAPIText(t *testing.T) {
 	assert.Equal(t, "This AI agent is disabled.", resultText(result))
 }
 
+// No answer at all (the connection drops after the start was sent) is a start
+// that may have happened: the tool names the key to call again with.
+func TestStartAISessionLostAnswerIsOutcomeUnknown(t *testing.T) {
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		require.True(t, ok)
+		conn, _, err := hj.Hijack()
+		require.NoError(t, err)
+		_ = conn.Close()
+	})
+	result := callStart(t, map[string]interface{}{"definition_name": "triage-agent", "idempotent_key": "case-42"})
+	require.True(t, result.IsError)
+	requireOnlyStartRoute(t)
+	assert.Equal(t, fmt.Sprintf(startOutcomeUnknownMessage, "case-42"), resultText(result))
+}
+
+// An SDK error that is not an *AISessionStartError means nothing was sent: the
+// tool does not tell the caller the session may exist.
+func TestStartRefusalTextNotSent(t *testing.T) {
+	assert.Equal(t, startNotSentMessage, startRefusalText(errors.New("ai session start not sent: could not get a token"), "case-42"))
+}
+
 // A bad definition name or data is refused before any request.
 func TestStartAISessionValidatesBeforeAnyRequest(t *testing.T) {
 	startGateway(t, http.StatusOK, `{"session_id":"sess-1"}`)
@@ -244,6 +310,7 @@ func TestStartAISessionValidatesBeforeAnyRequest(t *testing.T) {
 		{map[string]interface{}{"definition_name": "hive://ai_agent/"}, "definition_name: record key is required"},
 		{map[string]interface{}{"definition_name": ".."}, "is not allowed"},
 		{map[string]interface{}{"definition_name": "triage-agent", "data": "not an object"}, "data must be a JSON object"},
+		{map[string]interface{}{"definition_name": "triage-agent", "denied_tools": []interface{}{"Bash", float64(5)}}, "denied_tools[1] must be a string"},
 	} {
 		result := callStart(t, c.args)
 		require.True(t, result.IsError, "%v", c.args)
@@ -255,11 +322,30 @@ func TestStartAISessionValidatesBeforeAnyRequest(t *testing.T) {
 // Without an idempotent_key the tool makes one, sends it, and names it when
 // the outcome is unknown, so the caller can find out whether the agent started.
 func TestStartAISessionNamesItsOwnIdempotentKey(t *testing.T) {
-	startGateway(t, 503, `{"error":"the AI agent start was not confirmed and may have happened","code":"unavailable"}`)
+	startGateway(t, 503, `{"error":"the start was not confirmed: it may have started; retry with the same idempotent_key to get that session instead of a new one","code":"unavailable","outcome_unknown":true}`)
 	result := callStart(t, map[string]interface{}{"definition_name": "triage-agent"})
 	require.True(t, result.IsError)
 	body := requireOnlyStartRoute(t)
 	key, _ := body["idempotent_key"].(string)
 	require.NotEmpty(t, key)
 	assert.Contains(t, resultText(result), fmt.Sprintf("idempotent_key %q", key))
+}
+
+// Clients see that the list arguments take strings and that an empty value
+// keeps the agent's saved setting (it does not clear it).
+func TestStartAISessionSchemaSaysEmptyKeepsSaved(t *testing.T) {
+	reg, ok := tools.GetTool("start_ai_session")
+	require.True(t, ok)
+	props := reg.ToolSchema().InputSchema.Properties
+	for _, key := range []string{"allowed_tools", "denied_tools", "plugins"} {
+		prop, ok := props[key].(map[string]interface{})
+		require.True(t, ok, key)
+		assert.Equal(t, map[string]interface{}{"type": "string"}, prop["items"], key)
+		assert.Contains(t, prop["description"], "An empty list keeps the agent's saved list.", key)
+	}
+	for _, key := range []string{"model", "permission_mode", "system_prompt_suffix"} {
+		prop, ok := props[key].(map[string]interface{})
+		require.True(t, ok, key)
+		assert.Contains(t, prop["description"], "An empty value keeps the agent's saved value.", key)
+	}
 }

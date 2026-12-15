@@ -79,22 +79,35 @@ func optBoolPtr(args map[string]interface{}, key string) *bool {
 	return nil
 }
 
-// optStringSlice returns a []string from an array arg, else nil.
-func optStringSlice(args map[string]interface{}, key string) []string {
-	raw, ok := args[key].([]interface{})
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		if s, ok := v.(string); ok {
+// optStringList returns the text items of an array arg, nil when the arg is
+// absent or an empty array. A value that is not an array, or an item that is
+// not text, is refused rather than dropped: dropping an item of a deny list
+// would loosen it without the caller knowing.
+func optStringList(args map[string]interface{}, key string) ([]string, error) {
+	switch v := args[key].(type) {
+	case nil:
+		return nil, nil
+	case []string:
+		if len(v) == 0 {
+			return nil, nil
+		}
+		return v, nil
+	case []interface{}:
+		if len(v) == 0 {
+			return nil, nil
+		}
+		out := make([]string, 0, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s[%d] must be a string", key, i)
+			}
 			out = append(out, s)
 		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%s must be an array of strings", key)
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // aiAgentRefPrefix is the URI form of an ai_agent record the SDK accepts in
@@ -122,10 +135,21 @@ func startSessionOptions(args map[string]interface{}) (*lc.StartSessionOptions, 
 		TTLSeconds:         optIntPtr(args, "ttl_seconds"),
 		OneShot:            optBoolPtr(args, "one_shot"),
 		PermissionMode:     optStringPtr(args, "permission_mode"),
-		AllowedTools:       optStringSlice(args, "allowed_tools"),
-		DeniedTools:        optStringSlice(args, "denied_tools"),
-		Plugins:            optStringSlice(args, "plugins"),
 		SystemPromptSuffix: optStringPtr(args, "system_prompt_suffix"),
+	}
+	for _, list := range []struct {
+		key string
+		dst *[]string
+	}{
+		{"allowed_tools", &opts.AllowedTools},
+		{"denied_tools", &opts.DeniedTools},
+		{"plugins", &opts.Plugins},
+	} {
+		v, err := optStringList(args, list.key)
+		if err != nil {
+			return nil, err
+		}
+		*list.dst = v
 	}
 	switch d := args["data"].(type) {
 	case nil:
@@ -163,40 +187,45 @@ var startRefusalMessages = map[string]string{
 	lc.AISessionStartNotConfigured:          "AI Sessions is not available in this organization's region.",
 }
 
-// The API answers "unavailable" for three different things (AI Sessions did
-// not answer, the start was not confirmed, or the region cannot start agents
-// this way yet); its fixed message tells them apart.
+// The API answers "unavailable" both when AI Sessions did not answer and when
+// the organization's datacenter cannot start agents this way yet; its fixed
+// message tells them apart.
 const (
 	// startNotInRegionAPIText is the API's message when the organization's
 	// datacenter cannot start agents this way yet.
 	startNotInRegionAPIText = "not available yet in this datacenter"
-	// startUnconfirmedAPIText is part of the API's message when the start was
-	// not confirmed and may have happened.
-	startUnconfirmedAPIText = "may have happened"
 
 	startNotInRegionMessage = "Starting AI agents this way is not available yet in this organization's region. Start the agent from a D&R rule or the LimaCharlie web console meanwhile."
 	startDebouncedMessage   = "No new session: the agent already has a session running for its debounce key, and this request was queued behind it."
 	startWasExistingMessage = "A session was already started with this idempotent_key; this is that session."
-	// startUnconfirmedMessage and startUnknownOutcomeMessage take the start's
-	// idempotent key, which the caller may not have chosen itself.
-	startUnconfirmedMessage    = "The start was not confirmed and may have happened. Call again with idempotent_key %q: it returns that session instead of starting another."
-	startUnknownOutcomeMessage = "The start failed before an answer came back, so the session may have started. Call again with idempotent_key %q to find out."
+	// startNotSentMessage answers a start the SDK refused before sending it.
+	startNotSentMessage = "The AI agent was not started: the request could not be sent. Try again shortly."
+	// startOutcomeUnknownMessage takes the start's idempotent key, which the
+	// caller may not have chosen itself.
+	startOutcomeUnknownMessage = "The start was not confirmed and may have happened. Call again with idempotent_key %q: it returns that session if it started (was_existing true), and starts it otherwise."
 )
 
 // startRefusalText turns an SDK error from StartSession into the tool's plain
-// answer. idempotentKey is the start's key, for the answers that say to send
-// it again.
-func startRefusalText(err error, idempotentKey string) string {
+// answer. sentKey is the idempotent key the tool sent, used only when the SDK's
+// error does not name the key itself.
+func startRefusalText(err error, sentKey string) string {
 	var refusal *lc.AISessionStartError
 	if !errors.As(err, &refusal) {
-		// The start may have reached the API: the SDK says so in its error.
-		return fmt.Sprintf(startUnknownOutcomeMessage, idempotentKey)
+		// The SDK returns an *AISessionStartError for every failure once the
+		// start was sent: anything else means nothing was sent.
+		return startNotSentMessage
+	}
+	key := refusal.IdempotentKey
+	if key == "" {
+		key = sentKey
 	}
 	switch {
 	case isUnavailableAnswer(refusal) && strings.Contains(refusal.Message, startNotInRegionAPIText):
+		// The API's own fixed refusal, given before anything was started.
 		return startNotInRegionMessage
-	case isUnavailableAnswer(refusal) && strings.Contains(refusal.Message, startUnconfirmedAPIText):
-		return fmt.Sprintf(startUnconfirmedMessage, idempotentKey)
+	case refusal.OutcomeUnknown():
+		// The API flagged it, or no answer of the API's own came back.
+		return fmt.Sprintf(startOutcomeUnknownMessage, key)
 	case refusal.Code == lc.AISessionStartRejected && refusal.UpstreamCode != "":
 		return fmt.Sprintf("%s (AI Sessions code: %s)", startRefusalMessages[lc.AISessionStartRejected], refusal.UpstreamCode)
 	case refusal.Code == lc.AISessionStartInvalidRequest && refusal.Message != "" &&
@@ -210,9 +239,6 @@ func startRefusalText(err error, idempotentKey string) string {
 	if msg, ok := startRefusalMessages[refusal.Code]; ok {
 		return msg
 	}
-	if refusal.OutcomeUnknown() {
-		return fmt.Sprintf(startUnknownOutcomeMessage, idempotentKey)
-	}
 	if refusal.Code != "" {
 		return fmt.Sprintf("Failed to start the AI agent (HTTP %d, code %s).", refusal.HTTPStatus, refusal.Code)
 	}
@@ -225,15 +251,22 @@ func isUnavailableAnswer(refusal *lc.AISessionStartError) bool {
 	return refusal.Code == lc.AISessionStartUnavailable || (refusal.Code == "" && refusal.HTTPStatus >= 500)
 }
 
-// startSessionResult is the tool's answer for a start the API accepted.
-func startSessionResult(resp lc.Dict) map[string]interface{} {
+// startSessionResult is the tool's answer for a start the API accepted. The
+// idempotent key is the SDK's (the one the start was sent with); sentKey is
+// used only if the answer does not carry one.
+func startSessionResult(resp lc.Dict, sentKey string) map[string]interface{} {
 	sessionID, _ := resp["session_id"].(string)
 	wasExisting, _ := resp["was_existing"].(bool)
 	wasDebounced, _ := resp["was_debounced"].(bool)
+	key, _ := resp["idempotent_key"].(string)
+	if key == "" {
+		key = sentKey
+	}
 	out := map[string]interface{}{
-		"session_id":    sessionID,
-		"was_existing":  wasExisting,
-		"was_debounced": wasDebounced,
+		"session_id":     sessionID,
+		"was_existing":   wasExisting,
+		"was_debounced":  wasDebounced,
+		"idempotent_key": key,
 	}
 	switch {
 	case wasDebounced:
@@ -263,21 +296,23 @@ func RegisterStartAISession() {
 				"permission_mode, allowed_tools, denied_tools, plugins or system_prompt_suffix, or a limit looser than the "+
 				"agent's own, also needs permission to edit the agent (ai_agent.set); without it the start is refused, "+
 				"never quietly capped. An agent with a debounce key that already has a session running queues the request "+
-				"instead of starting a new session: the answer then has was_debounced true and no session_id."),
+				"instead of starting a new session: the answer then has was_debounced true and no session_id. The answer "+
+				"carries the idempotent_key the start was sent with. When a start is not confirmed it may still have happened: "+
+				"the answer says so and names the idempotent_key to call again with, which returns that session instead of a second one."),
 			mcp.WithString("definition_name",
 				mcp.Required(),
 				mcp.Description("The ai_agent Hive record key (bare key or hive://ai_agent/<name> form) of the agent to start")),
 			mcp.WithString("prompt",
-				mcp.Description("Text appended to the agent's saved prompt (it does not replace it)")),
+				mcp.Description("Text appended to the agent's saved prompt (it does not replace it). An empty value adds nothing.")),
 			mcp.WithObject("data",
 				mcp.Description("Data for the session, given to the agent as untrusted input the same way a D&R detection's data is")),
 			mcp.WithString("name",
-				mcp.Description("The session's display name (default: the agent's name)")),
+				mcp.Description("The session's display name (default: the agent's name). An empty value keeps the default.")),
 			mcp.WithString("idempotent_key",
 				mcp.Description("Deduplication key: a start with the key of a session already started returns that session (was_existing true). "+
 					"Letters, digits and _.:- only. One is made per call when omitted.")),
 			mcp.WithString("model",
-				mcp.Description("Replace the agent's model (e.g. claude-sonnet-4-6). Needs ai_agent.set.")),
+				mcp.Description("Replace the agent's model (e.g. claude-sonnet-4-6). Needs ai_agent.set. An empty value keeps the agent's saved value.")),
 			mcp.WithString("effort",
 				mcp.Enum(effortLevels...),
 				mcp.Description("Replace the reasoning effort. Higher levels think longer: better on hard investigations, but slower and more tokens on the AI provider's bill. Needs ai_agent.set. Omit to keep the agent's value.")),
@@ -292,15 +327,18 @@ func RegisterStartAISession() {
 			mcp.WithBoolean("one_shot",
 				mcp.Description("Force one_shot mode on or off. Turning it off on an agent saved with one_shot needs ai_agent.set.")),
 			mcp.WithString("permission_mode",
-				mcp.Description("Replace the permission mode (acceptEdits, plan, bypassPermissions). Needs ai_agent.set.")),
+				mcp.Description("Replace the permission mode (acceptEdits, plan, bypassPermissions). Needs ai_agent.set. An empty value keeps the agent's saved value.")),
 			mcp.WithArray("allowed_tools",
-				mcp.Description("Replace the allowed tools list. Needs ai_agent.set.")),
+				mcp.WithStringItems(),
+				mcp.Description("Replace the allowed tools list (strings). Needs ai_agent.set. An empty list keeps the agent's saved list.")),
 			mcp.WithArray("denied_tools",
-				mcp.Description("Replace the denied tools list. Needs ai_agent.set.")),
+				mcp.WithStringItems(),
+				mcp.Description("Replace the denied tools list (strings). Needs ai_agent.set. An empty list keeps the agent's saved list.")),
 			mcp.WithArray("plugins",
-				mcp.Description("Replace the enabled plugins list. Needs ai_agent.set.")),
+				mcp.WithStringItems(),
+				mcp.Description("Replace the enabled plugins list (strings). Needs ai_agent.set. An empty list keeps the agent's saved list.")),
 			mcp.WithString("system_prompt_suffix",
-				mcp.Description("Replace the text appended to the end of the session's system prompt. Needs ai_agent.set.")),
+				mcp.Description("Replace the text appended to the end of the session's system prompt. Needs ai_agent.set. An empty value keeps the agent's saved value.")),
 			mcp.WithDestructiveHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -318,8 +356,8 @@ func RegisterStartAISession() {
 			if err != nil {
 				return tools.ErrorResult(err.Error()), nil
 			}
-			// The key is made here rather than in the SDK so that an answer
-			// saying "send it again" can name it.
+			// The key sent is made here so that an answer always has one to
+			// name; the answers name the key the SDK reports, which is this one.
 			if opts.IdempotentKey == nil {
 				key := uuid.NewString()
 				opts.IdempotentKey = &key
@@ -335,7 +373,7 @@ func RegisterStartAISession() {
 				return tools.ErrorResult(startRefusalText(err, *opts.IdempotentKey)), nil
 			}
 
-			return tools.SuccessResult(startSessionResult(resp)), nil
+			return tools.SuccessResult(startSessionResult(resp, *opts.IdempotentKey)), nil
 		},
 	})
 }
