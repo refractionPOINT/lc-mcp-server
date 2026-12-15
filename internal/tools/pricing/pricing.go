@@ -277,7 +277,7 @@ func forward(ctx context.Context, method, oid, suffix string, query url.Values, 
 			req.Header.Set("Content-Type", "application/json")
 		}
 		if jwt := org.jwt(); jwt != "" {
-			req.Header.Set("Authorization", "bearer "+jwt)
+			req.Header.Set("Authorization", "Bearer "+jwt)
 		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
