@@ -6,16 +6,11 @@ import (
 	"testing"
 )
 
-// EnvInvestigationEngine turns the Investigation Engine tools and profiles on. It is read once, when the
-// process starts (tools register in package init): unset, or anything but "true" or "1", leaves the
-// investigate_* tools unregistered and the investigation_engine profiles undefined, so no profile, endpoint,
-// X-MCP-Tools header or lc_call_tool can reach them.
-const EnvInvestigationEngine = "INVESTIGATION_ENGINE_ENABLED"
-
-// EnvWorkflows turns the Workflows tools and profiles on, exactly like EnvInvestigationEngine does for the
-// Investigation Engine: unset, or anything but "true" or "1", leaves the workflow_* tools unregistered and the
-// workflows profiles undefined. It has the same name as the variable that turns the Workflows API on in the
-// gateway, the Hive service and the workflows service, so a server is only switched on where the API exists.
+// EnvWorkflows turns the Workflows tools and profiles on. It is read once, when the process starts (tools register
+// in package init): unset, or anything but "true" or "1", leaves the workflow_* tools unregistered and the
+// workflows profiles undefined, so no profile, endpoint, X-MCP-Tools header or lc_call_tool can reach them. It has
+// the same name as the variable that turns the Workflows API on in the gateway, the Hive service and the workflows
+// service, so a server is only switched on where the API exists.
 const EnvWorkflows = "WORKFLOWS_ENABLED"
 
 // featureGate is one experimental feature that is off unless its environment variable says otherwise: its
@@ -59,13 +54,9 @@ func (g *featureGate) enableForTest(caller string) {
 }
 
 var (
-	investigationEngineGate = &featureGate{env: EnvInvestigationEngine, profiles: []string{"investigation_engine", "investigation_engine_readonly"}}
-	workflowsGate           = &featureGate{env: EnvWorkflows, profiles: []string{"workflows", "workflows_readonly", "workflows_policy", "workflows_approval"}}
-	featureGates            = []*featureGate{investigationEngineGate, workflowsGate}
+	workflowsGate = &featureGate{env: EnvWorkflows, profiles: []string{"workflows", "workflows_readonly", "workflows_policy", "workflows_approval"}}
+	featureGates  = []*featureGate{workflowsGate}
 )
-
-// InvestigationEngineEnabled reports whether the Investigation Engine gate is on.
-func InvestigationEngineEnabled() bool { return investigationEngineGate.enabled() }
 
 // WorkflowsEnabled reports whether the Workflows gate is on.
 func WorkflowsEnabled() bool { return workflowsGate.enabled() }
@@ -85,10 +76,6 @@ func applyFeatureGates(profiles map[string][]string) {
 	}
 }
 
-// RegisterInvestigationEngineTool registers an Investigation Engine tool when INVESTIGATION_ENGINE_ENABLED is
-// on, and otherwise only remembers it.
-func RegisterInvestigationEngineTool(reg *ToolRegistration) { investigationEngineGate.register(reg) }
-
 // RegisterWorkflowsTool registers a Workflows tool when WORKFLOWS_ENABLED is on, and otherwise only remembers it.
 func RegisterWorkflowsTool(reg *ToolRegistration) { workflowsGate.register(reg) }
 
@@ -103,13 +90,8 @@ func HeldToolNames() []string {
 	return names
 }
 
-// EnableInvestigationEngineForTest turns the Investigation Engine gate on after init has run: it sets the
-// environment variable, registers the held tools and restores the gated profiles. For tests that need the
-// full tool catalog; the gate is otherwise fixed at process start. It panics outside a test binary, so
-// production code cannot use it to bypass the gate.
-func EnableInvestigationEngineForTest() {
-	investigationEngineGate.enableForTest("EnableInvestigationEngineForTest")
-}
-
-// EnableWorkflowsForTest is EnableInvestigationEngineForTest for the Workflows gate.
+// EnableWorkflowsForTest turns the Workflows gate on after init has run: it sets the environment variable,
+// registers the held tools and restores the gated profiles. For tests that need the full tool catalog; the gate
+// is otherwise fixed at process start. It panics outside a test binary, so production code cannot use it to
+// bypass the gate.
 func EnableWorkflowsForTest() { workflowsGate.enableForTest("EnableWorkflowsForTest") }

@@ -1,8 +1,10 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -21,6 +23,20 @@ var workflowProfiles = []string{workflows.Profile, workflows.ReadonlyProfile, wo
 func requireWorkflowsGateOff(t *testing.T) {
 	t.Helper()
 	require.False(t, tools.WorkflowsEnabled(), "run these tests without %s", tools.EnvWorkflows)
+}
+
+func postGateJSONRPC(t *testing.T, srv *Server, path, method string, params map[string]interface{}, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, req)
+	return w
 }
 
 func TestWorkflowsGateOffRegistersNoTool(t *testing.T) {
@@ -98,5 +114,13 @@ func TestWorkflowsGateOffRefusesCalls(t *testing.T) {
 		assert.Equal(t, -32602, resp.Error.Code, name)
 		assert.Equal(t, "Unknown tool: "+name, resp.Error.Message, name)
 	}
+
+	headers := map[string]string{"X-MCP-Tools": "workflow_get_run"}
+	for k, v := range creds {
+		headers[k] = v
+	}
+	w := postGateJSONRPC(t, srv, "/mcp", "tools/list", map[string]interface{}{}, headers)
+	assert.NotContains(t, w.Body.String(), `"name":"workflow_get_run"`)
+	assert.Contains(t, w.Body.String(), "invalid tool names")
 	assert.Empty(t, fakeAPI.Requests(), "no call reached the API")
 }

@@ -380,18 +380,7 @@ var toolAnnotations = map[string]Annotation{
 	"get_network_connections": read().Open(), // sensor.SimpleRequest(netstat) tasks the live endpoint for introspection only; no endpoint state change
 	"get_os_version":          read().Open(), // sensor.SimpleRequest(os_version) tasks the live endpoint for introspection only; no endpoint state change
 	"get_processes":           read().Open(), // sensor.SimpleRequest(os_processes) tasks the live endpoint for introspection only; no endpoint state change
-	// --- investigation engine ---
-	"investigate_cancel":       destroy().Open(), // POST runs/{id}/cancel: ends a run, expires its open approvals; revert_leases reverts the caller's permitted leases (terminal, not undoable)
-	"investigate_answer":       write(),          // POST runs/{id}/agent-answers/{request}: answers the ai_agent step that started this session; taken once (a second answer is a 409), so not idempotent; changes only that step's value, never an outcome or an action
-	"investigate_queue":        read(),           // GET queue: the org's run queue counts; nothing changes
-	"investigate_flush_queue":  destroy(),        // POST queue/flush: cancels the queued, not yet running starts of a rule, a template or the org; each becomes a terminal flushed run (cannot be undone); a later flush cancels more, so not idempotent
-	"investigate_compare":      write(),          // POST runs/{id}/compare or compare: offline replay of recorded facts, nothing stored; the gateway gates it with investigation.set (like test_plan), so it is kept out of read scope and the read-only profile
-	"investigate_coverage":     read(),           // GET templates/coverage: which template a trigger picks; nothing changes
-	"investigate_get_labels":   read(),           // GET runs/{id}/labels
-	"investigate_list_runs":    read(),           // GET runs
-	"investigate_stats":        read(),           // GET stats
-	"investigate_submit_label": write().Idem(),   // POST runs/{id}/labels: same run + revision + content returns the same entry; a label never changes what the engine does
-	// Workflows (WORKFLOWS_ENABLED). The pure routes the gateway gates with workflow.set are writes, like investigate_compare.
+	// Workflows (WORKFLOWS_ENABLED). The pure routes the gateway gates with workflow.set are writes.
 	"workflow_catalog":           write().Idem(),          // GET catalog: the language description; pure, gated by workflow.set
 	"workflow_validate":          write().Idem(),          // POST validate: pure, gated by workflow.set
 	"workflow_simulate":          write().Idem(),          // POST simulate: mocked dry run, nothing runs or is stored; gated by workflow.set
@@ -433,20 +422,6 @@ var toolAnnotations = map[string]Annotation{
 	"workflow_library_get":       read(),                  // workflow_library hive record
 	"workflow_library_set":       destroy().Idem(),        // workflow_library hive write: tests gate starts under require_tests; replacing needs the etag
 	"workflow_library_delete":    destroy().Idem(),        // workflow_library hive delete
-	"investigate_authoring_kit":  read(),                  // GET authoring-kit: static schema/guide plus the org's operator catalog and policy; nothing changes
-	"investigate_delete":         destroy(),               // DELETE runs/{id}
-	"investigate_get":            read(),                  // GET runs/{id}[/steps|/events|/case]; events long-poll is still a read
-	"investigate_list_templates": read(),                  // GET templates
-	"investigate_operators":      read(),                  // GET operators
-	"investigate_get_pack":       read(),
-	"investigate_save_pack":      destroy().Idem(),
-	"investigate_delete_pack":    destroy().Idem(),
-	"investigate_packs":          read(),           // GET packs: the managed fact packs; nothing changes
-	"investigate_save_plan":      destroy().Idem(), // writes the investigation_plan hive record, always status draft; replaces an existing DRAFT only with overwrite=true, never an active or managed template; same input => same state
-	"investigate_start":          destroy().Open(), // POST runs: an active template's run may act on endpoints or mail as the org's policy allows (approval by default); a draft's is capped at suggest
-	"investigate_test_plan":      write().Open(),   // POST test-plan: dry run of read-only operators with the caller's token (some task live endpoints); nothing but the 24h test record is written; new test per call
-	"investigate_validate_plan":  read(),           // POST plans/validate: type-checks the template, runs nothing, stores nothing
-	"investigate_wave":           write().Open(),   // POST waves: runs a batch of read-only operators and fact packs now with the caller's token (some task live endpoints); records an ad-hoc run without a plan or verdict; validate_only runs nothing
 	// --- mailsec ---
 	"mailsec_act_on_campaign":         destroy().Idem().Open(), // POST campaigns/{id}/actions with confirm runs quarantine/trash/etc. on member mail at M365/Google; idempotent per member+attempt
 	"mailsec_act_on_message":          destroy().Idem().Open(), // POST messages/{id}/actions executes provider action (quarantine/trash/move_to_spam/banner/crawl_link); same attempt token is deduped
