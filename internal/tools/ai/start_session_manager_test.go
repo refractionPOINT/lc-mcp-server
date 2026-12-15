@@ -129,9 +129,7 @@ func (m *fakeSessionManager) createRequests() []map[string]interface{} {
 // start_ai_session through the hosted server (OAuth mode) against a manager
 // that answers a new session with 201 Created. Before the SDK fix the tool
 // reported "failed to start AI session" for that 201 and sent the create four
-// times, so one call started four sessions; and an agent set up with a Bedrock
-// block (or any credentials envelope) was refused because only an Anthropic
-// key was forwarded.
+// times, so one call started four sessions.
 func TestStartAISessionAgainstSessionManager(t *testing.T) {
 	mgr := &fakeSessionManager{
 		records: map[string]map[string]interface{}{
@@ -168,16 +166,6 @@ func TestStartAISessionAgainstSessionManager(t *testing.T) {
 				assert.NotContains(t, body, "credentials")
 			},
 		},
-		{
-			definition: "hive://ai_agent/bedrock-agent",
-			check: func(t *testing.T, body map[string]interface{}) {
-				assert.Equal(t, "anthropic", body["provider"])
-				assert.Equal(t, map[string]interface{}{
-					"auth": "bedrock", "region": "us-east-1", "bearer_token": "bedrock-test-token",
-				}, body["credentials"])
-				assert.NotContains(t, body, "anthropic_key")
-			},
-		},
 	} {
 		t.Run(c.definition, func(t *testing.T) {
 			fakeAPI.Handle(t, mgr.handler(t))
@@ -200,5 +188,40 @@ func TestStartAISessionAgainstSessionManager(t *testing.T) {
 			require.Len(t, creates, 1, "one tool call must send the create once")
 			c.check(t, creates[0])
 		})
+	}
+}
+
+// The SDK forwards only an Anthropic API key. An agent set up another way (here
+// a Bedrock block) used to reach the manager with an empty key and come back
+// as its 400 "one of anthropic_key, federation, bedrock, or vertex is
+// required"; now the tool says plainly that this agent can't be started here,
+// and nothing is sent.
+func TestStartAISessionExplainsUnsupportedProvider(t *testing.T) {
+	mgr := &fakeSessionManager{
+		records: map[string]map[string]interface{}{
+			"bedrock-agent": {
+				"prompt": "triage the detection",
+				"bedrock": map[string]interface{}{
+					"region":              "us-east-1",
+					"bearer_token_secret": "hive://secret/bedrock-token",
+				},
+			},
+		},
+		secrets: map[string]string{},
+	}
+	fakeAPI.Handle(t, mgr.handler(t))
+	ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, startManagerTestOID)
+
+	tool, ok := tools.GetTool("start_ai_session")
+	require.True(t, ok)
+	result, err := tool.Handler(ctx, map[string]interface{}{"definition_name": "bedrock-agent"})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	msg := result.Content[0].(mcp.TextContent).Text
+	assert.Contains(t, msg, "Amazon Bedrock credentials")
+	assert.Contains(t, msg, "cannot start sessions with yet")
+	assert.Empty(t, mgr.createRequests(), "nothing may be sent for an agent the SDK cannot start")
+	for _, r := range fakeAPI.Requests() {
+		assert.NotContains(t, r.Path, "/hive/secret/", "no secret may be read for it")
 	}
 }
