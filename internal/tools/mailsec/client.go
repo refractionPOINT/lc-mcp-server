@@ -67,7 +67,7 @@ func request(ctx context.Context, method, suffix string, query url.Values, body 
 		if err != nil {
 			return nil, err
 		}
-		r.Header.Set("Authorization", "bearer "+org.GetCurrentJWT())
+		r.Header.Set("Authorization", "Bearer "+org.GetCurrentJWT())
 		r.Header.Set("User-Agent", "lc-mcp-server")
 		if method == http.MethodPost {
 			r.Header.Set("Content-Type", "application/json")

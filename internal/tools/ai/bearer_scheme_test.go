@@ -3,7 +3,6 @@ package ai
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -11,22 +10,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
-	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
 	"github.com/stretchr/testify/require"
 )
-
-// fakeAPI is the local stand-in for the LimaCharlie gateway (and here also the
-// AI Sessions service) that the tool handlers are driven against. It must be
-// installed before any test touches the SDK.
-var fakeAPI *testutil.FakeAPI
-
-func TestMain(m *testing.M) {
-	api, stop := testutil.InstallFakeAPI()
-	fakeAPI = api
-	code := m.Run()
-	stop()
-	os.Exit(code)
-}
 
 const bearerTestOID = "00000000-0000-4000-8000-0000000000b1"
 
@@ -93,7 +78,9 @@ func TestAISessionsToolsSendStandardBearerScheme(t *testing.T) {
 			require.True(t, ok)
 			result, err := tool.Handler(ctx, map[string]interface{}{})
 			require.NoError(t, err)
-			require.False(t, result.IsError, "%s failed: %s", c.tool, result.Content[0].(mcp.TextContent).Text)
+			if result.IsError {
+				t.Fatalf("%s failed: %s", c.tool, result.Content[0].(mcp.TextContent).Text)
+			}
 
 			svc.mu.Lock()
 			got := svc.auth[c.path]

@@ -94,7 +94,7 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		r.Header.Set("Authorization", "bearer "+org.GetCurrentJWT())
+		r.Header.Set("Authorization", "Bearer "+org.GetCurrentJWT())
 		r.Header.Set("User-Agent", "lc-mcp-server")
 		if c.method == http.MethodPost {
 			r.Header.Set("Content-Type", "application/json")

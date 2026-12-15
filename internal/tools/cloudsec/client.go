@@ -161,7 +161,7 @@ func doRequest(ctx context.Context, org *lc.Organization, method, target string,
 		return nil, 0, err
 	}
 	req.Header.Set("User-Agent", "lc-mcp-server")
-	req.Header.Set("Authorization", "bearer "+org.GetCurrentJWT())
+	req.Header.Set("Authorization", "Bearer "+org.GetCurrentJWT())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

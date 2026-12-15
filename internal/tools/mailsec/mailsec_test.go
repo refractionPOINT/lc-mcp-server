@@ -119,7 +119,7 @@ func TestRegisteredRouteContracts(t *testing.T) {
 				if r.Method != tc.method || r.URL.EscapedPath() != "/v1/mailsec/"+fixtureOID+"/"+tc.path {
 					t.Fatalf("wrong request %s %s", r.Method, r.URL)
 				}
-				if !strings.HasPrefix(r.Header.Get("Authorization"), "bearer ") || r.URL.Host != "api.limacharlie.io" {
+				if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || r.URL.Host != "api.limacharlie.io" {
 					t.Fatal("authentication or API root changed")
 				}
 				if _, ok := r.Context().Deadline(); !ok {

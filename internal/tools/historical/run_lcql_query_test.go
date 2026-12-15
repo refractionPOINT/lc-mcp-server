@@ -240,3 +240,54 @@ func TestLCQLToolsReportPartialResults(t *testing.T) {
 		})
 	}
 }
+
+// run_lcql_query_free puts a default time range in front of a query that has
+// none, so the SDK reports parse positions in that longer text. The tool must
+// report them in the query the caller wrote.
+func TestRunLCQLQueryFreeReportsPositionsInCallersQuery(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+		// sent is the query the SDK sends the Search API, and sentErr the
+		// error the Search API reports for it, with positions in that text.
+		sent    string
+		sentErr string
+		want    string
+	}{
+		{
+			name:    "no time range",
+			query:   `* | NEW_PROCESS | event/COMMAND_LINE contians "x"`,
+			sent:    `* | NEW_PROCESS | event/COMMAND_LINE contians "x"`,
+			sentErr: "failed to transcode query: " + "1:38 (37): no match found",
+			want:    "invalid LCQL query: " + "failed to transcode query: " + "1:38 (37): no match found",
+		},
+		{
+			name:    "no time range, multi-line",
+			query:   "* | NEW_PROCESS\n| event/COMMAND_LINE contians \"x\"",
+			sent:    "* | NEW_PROCESS\n| event/COMMAND_LINE contians \"x\"",
+			sentErr: "failed to transcode query: " + "2:22 (37): no match found",
+			want:    "invalid LCQL query: " + "failed to transcode query: " + "2:22 (37): no match found",
+		},
+		{
+			name:    "the caller's own time range",
+			query:   `-24h | * | NEW_PROCESS | event/COMMAND_LINE contians "x"`,
+			sent:    `* | NEW_PROCESS | event/COMMAND_LINE contians "x"`,
+			sentErr: "failed to transcode query: " + "1:38 (37): no match found",
+			want:    "invalid LCQL query: " + "failed to transcode query: " + "1:45 (44): no match found",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			api := &lcqlSearchAPI{validateError: c.sentErr}
+			fakeAPI.Handle(t, api.handler(t))
+
+			ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID)
+			res, err := tools.CallTool(ctx, "run_lcql_query_free", map[string]interface{}{"query": c.query})
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			assert.Equal(t, c.want, lcqlResultText(res))
+			assert.Equal(t, []string{c.sent}, api.validated)
+			assert.Zero(t, api.pageGets.Load(), "an invalid query is not run")
+		})
+	}
+}

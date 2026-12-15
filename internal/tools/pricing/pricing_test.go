@@ -168,7 +168,7 @@ func TestGetPricing(t *testing.T) {
 		require.False(t, result.IsError, text(t, result))
 		require.Len(t, *seen, 1)
 		assert.Equal(t, apiRoot+"/v1/pricing", (*seen)[0].url)
-		assert.True(t, strings.HasPrefix((*seen)[0].authorization, "bearer eyJ"), (*seen)[0].authorization)
+		assert.True(t, strings.HasPrefix((*seen)[0].authorization, "Bearer eyJ"), (*seen)[0].authorization)
 	})
 
 	t.Run("an oid reads that organization's own pricing", func(t *testing.T) {
@@ -409,8 +409,8 @@ func TestExpiredTokenIsRefreshedOnce(t *testing.T) {
 		result := call(t, context.Background(), "get_pricing", nil)
 		require.False(t, result.IsError, text(t, result))
 		require.Len(t, seen, 2)
-		assert.Equal(t, "bearer old", seen[0].authorization)
-		assert.Equal(t, "bearer new", seen[1].authorization)
+		assert.Equal(t, "Bearer old", seen[0].authorization)
+		assert.Equal(t, "Bearer new", seen[1].authorization)
 		assert.Equal(t, 1, *refreshes)
 	})
 

@@ -32,7 +32,8 @@ func productTransport(t *testing.T, handler func(*http.Request) string) {
 	t.Cleanup(func() { httpClient = old })
 	httpClient = &http.Client{Transport: provenanceTransport(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "api.limacharlie.io", r.URL.Host)
-		require.NotEmpty(t, r.Header.Get("Authorization"))
+		// The standard scheme: a service reached directly may accept only "Bearer".
+		require.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "Bearer eyJ"), "Authorization must use the Bearer scheme")
 		_, deadline := r.Context().Deadline()
 		require.True(t, deadline)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(handler(r))), Header: http.Header{}}, nil

@@ -687,9 +687,9 @@ func TestStartRefreshesOnlyOnce(t *testing.T) {
 			require.Equal(t, issuer.URL, auth.JWTURL())
 			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.Header.Get("Authorization") {
-				case "bearer original":
+				case "Bearer original":
 					w.WriteHeader(http.StatusUnauthorized)
-				case "bearer refreshed":
+				case "Bearer refreshed":
 					w.WriteHeader(status)
 					_, _ = io.WriteString(w, `{"run_id":"one","state":"ready"}`)
 				default:

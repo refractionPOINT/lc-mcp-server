@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"log/slog"
-	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -24,10 +23,6 @@ func init() {
 	RegisterGetAIChatHistory()
 }
 
-// aiAgentRefPrefix is the URI form of an ai_agent record the SDK accepts in place of
-// its bare key.
-const aiAgentRefPrefix = "hive://ai_agent/"
-
 // stringArg returns the trimmed string at key, requiring it to be non-empty.
 func optString(args map[string]interface{}, key string) (string, bool) {
 	v, ok := args[key].(string)
@@ -35,14 +30,6 @@ func optString(args map[string]interface{}, key string) (string, bool) {
 		return "", false
 	}
 	return v, true
-}
-
-// optStringPtr returns a *string when the arg is a non-empty string, else nil.
-func optStringPtr(args map[string]interface{}, key string) *string {
-	if v, ok := args[key].(string); ok && v != "" {
-		return &v
-	}
-	return nil
 }
 
 // optIntPtr returns a *int when the arg is a JSON number, else nil.
@@ -58,135 +45,36 @@ func optIntPtr(args map[string]interface{}, key string) *int {
 	return nil
 }
 
-// optFloatPtr returns a *float64 when the arg is a number, else nil.
-func optFloatPtr(args map[string]interface{}, key string) *float64 {
-	switch n := args[key].(type) {
-	case float64:
-		f := n
-		return &f
-	case int:
-		f := float64(n)
-		return &f
-	}
-	return nil
-}
+// startAISessionUnavailable is start_ai_session's answer to every call.
+// Starting a saved agent needs the customer's own AI provider credentials,
+// and this server never fetches or carries them, so the tool refuses before
+// reading anything or calling AI Sessions.
+const startAISessionUnavailable = "Starting saved AI agents through the LimaCharlie MCP server is not available. " +
+	"Start the agent from a D&R rule, the LimaCharlie web console or the LimaCharlie CLI instead. " +
+	"The other AI session tools (list, get, history, terminate, usage) work as before."
 
-// optBoolPtr returns a *bool when the arg is a bool, else nil.
-func optBoolPtr(args map[string]interface{}, key string) *bool {
-	if b, ok := args[key].(bool); ok {
-		return &b
-	}
-	return nil
-}
-
-// optStringSlice returns a []string from an array arg, else nil.
-func optStringSlice(args map[string]interface{}, key string) []string {
-	raw, ok := args[key].([]interface{})
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// effortLevels are the reasoning effort values the ai-sessions service accepts.
-// The service validates the value; the tool offers these as its choices.
-var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
-
-// startSessionOptions maps start_ai_session arguments onto the SDK's overrides.
-// An absent or empty argument leaves the template value in place.
-func startSessionOptions(args map[string]interface{}) *lc.StartSessionOptions {
-	return &lc.StartSessionOptions{
-		Prompt:           optStringPtr(args, "prompt"),
-		Name:             optStringPtr(args, "name"),
-		IdempotentKey:    optStringPtr(args, "idempotent_key"),
-		Model:            optStringPtr(args, "model"),
-		Effort:           optStringPtr(args, "effort"),
-		MaxTurns:         optIntPtr(args, "max_turns"),
-		MaxBudgetUSD:     optFloatPtr(args, "max_budget_usd"),
-		TaskBudgetTokens: optIntPtr(args, "task_budget_tokens"),
-		TTLSeconds:       optIntPtr(args, "ttl_seconds"),
-		OneShot:          optBoolPtr(args, "one_shot"),
-		PermissionMode:   optStringPtr(args, "permission_mode"),
-		AllowedTools:     optStringSlice(args, "allowed_tools"),
-		DeniedTools:      optStringSlice(args, "denied_tools"),
-	}
-}
-
-// RegisterStartAISession registers the start_ai_session tool.
+// RegisterStartAISession registers the start_ai_session tool. It stays listed
+// so a client that calls it learns where to start the agent instead, but it
+// never starts one: see startAISessionUnavailable.
 func RegisterStartAISession() {
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        "start_ai_session",
-		Description: "Start an AI agent session from an ai_agent Hive definition (spends budget)",
+		Description: "Not available: saved AI agents cannot be started through this server",
 		Profile:     "ai_powered",
 		RequiresOID: true,
 		Schema: mcp.NewTool("start_ai_session",
-			mcp.WithDescription("Start an AI agent session using an ai_agent Hive definition as a template. This spends AI budget."),
+			mcp.WithDescription("Not available through this server: starting a saved AI agent (an ai_agent Hive definition) "+
+				"needs the organization's own AI provider credentials, which this server never reads. "+
+				"Every call is refused without starting anything. Start the agent from a D&R rule, "+
+				"the LimaCharlie web console or the LimaCharlie CLI."),
 			mcp.WithString("definition_name",
-				mcp.Required(),
-				mcp.Description("The ai_agent Hive record key (bare key or hive://ai_agent/<name> form) to use as the session template")),
-			mcp.WithString("prompt",
-				mcp.Description("Override the prompt from the definition")),
-			mcp.WithString("name",
-				mcp.Description("Override the session name")),
-			mcp.WithString("idempotent_key",
-				mcp.Description("Deduplication key for the session")),
-			mcp.WithString("model",
-				mcp.Description("Override the Anthropic model (e.g. claude-sonnet-4-6)")),
-			mcp.WithString("effort",
-				mcp.Enum(effortLevels...),
-				mcp.Description("Override the reasoning effort. Higher levels think longer: better on hard investigations, but slower and more tokens on the AI provider's bill. Omit to keep the definition's value, or the model's own default.")),
-			mcp.WithNumber("max_turns",
-				mcp.Description("Override the maximum number of agent turns")),
-			mcp.WithNumber("max_budget_usd",
-				mcp.Description("Override the hard USD cost cap")),
-			mcp.WithNumber("task_budget_tokens",
-				mcp.Description("Override the per-task token budget")),
-			mcp.WithNumber("ttl_seconds",
-				mcp.Description("Override the session time-to-live in seconds")),
-			mcp.WithBoolean("one_shot",
-				mcp.Description("Force one_shot mode on/off")),
-			mcp.WithString("permission_mode",
-				mcp.Description("Override the permission mode (acceptEdits, plan, bypassPermissions)")),
-			mcp.WithArray("allowed_tools",
-				mcp.Description("Override the allowed tools list")),
-			mcp.WithArray("denied_tools",
-				mcp.Description("Override the denied tools list")),
-			mcp.WithDestructiveHintAnnotation(true),
+				mcp.Description("The ai_agent Hive record key. Accepted but not used: the call is always refused.")),
+			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
-			definitionName, ok := optString(args, "definition_name")
-			if !ok {
-				return tools.ErrorResult("definition_name parameter is required"), nil
-			}
-
-			slog.Info("Tool called: start_ai_session", toolCallAttrs(ctx, "definition_name_len", len(definitionName))...)
-
-			// The SDK reads the definition from hive/ai_agent/<oid>/<key>/data, with the key as
-			// given or as the name of a hive://ai_agent/<name> reference.
-			if err := tools.ValidateHiveRecordKey(strings.TrimPrefix(definitionName, aiAgentRefPrefix)); err != nil {
-				return tools.ErrorResultf("definition_name: %v", err), nil
-			}
-
-			org, err := tools.GetOrganization(ctx)
-			if err != nil {
-				return tools.ErrorResultf("failed to get organization: %v", err), nil
-			}
-
-			resp, err := org.AI().StartSession(ctx, definitionName, startSessionOptions(args))
-			if err != nil {
-				return tools.ErrorResultf("failed to start AI session: %v", err), nil
-			}
-
-			return tools.SuccessResult(map[string]interface{}(resp)), nil
+			definitionName, _ := optString(args, "definition_name")
+			slog.Info("Tool called: start_ai_session", toolCallAttrs(ctx, "definition_name_len", len(definitionName), "refused", true)...)
+			return tools.ErrorResult(startAISessionUnavailable), nil
 		},
 	})
 }
