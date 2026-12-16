@@ -1226,7 +1226,7 @@ func (reg *ToolRegistration) Invoke(ctx context.Context, args map[string]interfa
 	if reg.Tool != nil {
 		handle = reg.Tool.Handle
 	}
-	ctx, inv := withInvocation(ctx, reg.ToolName())
+	ctx, inv := withInvocation(ctx, reg.ToolName(), args)
 	result, err := handle(ctx, args)
 	inv.explainLimits(ctx, result)
 	return result, err

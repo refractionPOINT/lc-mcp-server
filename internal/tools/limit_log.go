@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -48,6 +49,7 @@ const (
 // invocation is one run of a tool.
 type invocation struct {
 	tool string
+	args map[string]interface{}
 	// caller is the run that this one is an indirect dispatch of, or nil.
 	caller *invocation
 	// logged is true once the answer has its log line.
@@ -64,8 +66,8 @@ type metLimit struct {
 type invocationKey struct{}
 
 // withInvocation records which tool ctx serves.
-func withInvocation(ctx context.Context, tool string) (context.Context, *invocation) {
-	inv := &invocation{tool: tool, caller: invocationFrom(ctx)}
+func withInvocation(ctx context.Context, tool string, args map[string]interface{}) (context.Context, *invocation) {
+	inv := &invocation{tool: tool, args: args, caller: invocationFrom(ctx)}
 	return context.WithValue(ctx, invocationKey{}, inv), inv
 }
 
@@ -93,6 +95,10 @@ func logRefused(ctx context.Context, limit string, max int64) {
 	logLimited(ctx, outcomeRefused, metLimit{limit, max}, 0, 0)
 }
 
+// rowsUnknown is for a line about an answer whose rows are not counted. The line then
+// has no returned_rows.
+const rowsUnknown = -1
+
 // logLimited writes one line for each answer, whatever the number of limits it met.
 func logLimited(ctx context.Context, outcome string, met metLimit, rows, bytes int) {
 	tool := ""
@@ -109,8 +115,11 @@ func logLimited(ctx context.Context, outcome string, met metLimit, rows, bytes i
 	if !slices.Contains(limitValues[met.name], met.value) {
 		met.value = 0
 	}
-	slog.InfoContext(ctx, "Tool answer limited", "tool", tool, "outcome", outcome,
-		"limit", met.name, "limit_value", met.value, "returned_rows", rows, "returned_bytes", bytes)
+	fields := []any{"tool", tool, "outcome", outcome, "limit", met.name, "limit_value", met.value}
+	if rows != rowsUnknown {
+		fields = append(fields, "returned_rows", rows)
+	}
+	slog.InfoContext(ctx, "Tool answer limited", append(fields, "returned_bytes", bytes)...)
 }
 
 // LogExportCut is logCut for a CSV export cut at maxBytes, with rows rows in bytes
@@ -131,11 +140,12 @@ func NotePartError(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	met, _ := limitInError(err.Error())
+	inv := invocationFrom(ctx)
+	met, _ := inv.limitInError(err.Error())
 	if met == nil {
 		return false
 	}
-	if inv := invocationFrom(ctx); inv != nil {
+	if inv != nil {
 		inv.part.CompareAndSwap(nil, met)
 	}
 	return true
@@ -148,19 +158,25 @@ var tooLargeText = regexp.MustCompile(`the response is larger than the limit of 
 
 // limitInError is the limit that an error is about, with what it did to the answer,
 // or nil when it is about something else. It goes by the text, because each tool puts
-// errors into its result in its own way.
-func limitInError(text string) (met *metLimit, outcome string) {
-	if m := tooLargeText.FindStringSubmatch(text); m != nil {
+// errors into its result in its own way. Errors also quote the arguments, such as an
+// unknown name, so text that is in the arguments says nothing about a limit.
+func (inv *invocation) limitInError(text string) (met *metLimit, outcome string) {
+	if m := tooLargeText.FindStringSubmatch(text); m != nil && !inv.hasArg(m[0]) {
 		n, _ := strconv.ParseInt(m[1], 10, 64) // only digits match
 		if m[2] == "MiB" {
 			n <<= 20
 		}
 		return &metLimit{limitResponseBytes, n}, outcomeRefused
 	}
-	if strings.Contains(text, largebody.ErrBusy.Error()) {
+	if busy := largebody.ErrBusy.Error(); strings.Contains(text, busy) && !inv.hasArg(busy) {
 		return &metLimit{name: limitMemory}, outcomeBusy
 	}
 	return nil, ""
+}
+
+// hasArg is whether the caller wrote text in an argument, at any depth.
+func (inv *invocation) hasArg(text string) bool {
+	return inv != nil && strings.Contains(fmt.Sprint(inv.args), text)
 }
 
 // tooLargeNote tells the caller what an answer refused for its size means.
@@ -175,14 +191,14 @@ func (inv *invocation) explainLimits(ctx context.Context, result *mcp.CallToolRe
 		return
 	}
 	if !result.IsError {
-		if met := inv.part.Load(); met != nil {
+		if met := inv.part.Load(); met != nil && !gaveUpWaiting(ctx, met) {
 			size := 0
 			for _, c := range result.Content {
 				if text, ok := c.(mcp.TextContent); ok {
 					size += len(text.Text)
 				}
 			}
-			logLimited(ctx, outcomePartial, *met, 0, size)
+			logLimited(ctx, outcomePartial, *met, rowsUnknown, size)
 		}
 		return
 	}
@@ -191,8 +207,8 @@ func (inv *invocation) explainLimits(ctx context.Context, result *mcp.CallToolRe
 		if !ok {
 			continue
 		}
-		met, outcome := limitInError(text.Text)
-		if met == nil {
+		met, outcome := inv.limitInError(text.Text)
+		if met == nil || gaveUpWaiting(ctx, met) {
 			continue
 		}
 		logLimited(ctx, outcome, *met, 0, 0)
@@ -202,4 +218,10 @@ func (inv *invocation) explainLimits(ctx context.Context, result *mcp.CallToolRe
 			result.Content[i] = text
 		}
 	}
+}
+
+// gaveUpWaiting is whether the caller left while an answer waited for room. The wait
+// then ends with ErrBusy too, but the server may have had room in time.
+func gaveUpWaiting(ctx context.Context, met *metLimit) bool {
+	return met.name == limitMemory && ctx.Err() != nil
 }

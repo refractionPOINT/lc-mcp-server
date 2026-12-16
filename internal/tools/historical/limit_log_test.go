@@ -2,6 +2,7 @@ package historical
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
@@ -134,6 +136,7 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		limit   string
 		max     int
 		logged  string // the tool named, when not tool
+		fails   bool   // an error that has no line
 	}{
 		"events over the default rows":     {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(record, 1<<20), outcome: "cut", limit: "default_rows", max: tools.DefaultRowLimit},
 		"an export over the default size":  {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings", "q": secret}, api: export(2 << 20), outcome: "cut", limit: "export_bytes", max: tools.DefaultExportBytes},
@@ -152,7 +155,9 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		"no room, through lc_call_tool":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": atom}, api: page("event", record, 1<<20), noRoom: true, outcome: "busy", limit: "memory", logged: "get_event_by_atom"},
 		"no room for one rule namespace":   {tool: "get_detection_rules", args: map[string]interface{}{}, api: rules(1 << 20), noRoom: true, outcome: "partial", limit: "memory"},
 		"no room for an event":             {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(`{"event":"`+secret+strings.Repeat("e", 1<<20)+`"}`, 0), noRoom: true, outcome: "partial", limit: "memory"},
-		"a limit made up by the caller":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": madeUp, "parameters": map[string]interface{}{}}, api: page("event", record, 0), outcome: "refused", limit: "response_bytes", max: 0},
+		"a limit made up by the caller":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": largebody.TooLargeError{Limit: largebody.MaxBytes}.Error(), "parameters": map[string]interface{}{}}, api: page("event", record, 0), fails: true},
+		"a name that says busy":            {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": largebody.ErrBusy.Error(), "parameters": map[string]interface{}{}}, api: page("event", record, 0), fails: true},
+		"a parameter that says busy":       {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": map[string]interface{}{largebody.ErrBusy.Error(): "x"}}, api: page("event", record, 0), fails: true},
 		"a limit quoted by the API":        {tool: "get_event_by_atom", args: atom, api: quoted, outcome: "refused", limit: "response_bytes", max: 0},
 		"the caller's own limit of events": {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid, "limit": float64(2)}), api: compressed(record, 1<<20)},
 		"detections over the result size":  {tool: "get_historic_detections", args: window(map[string]interface{}{"cat": secret, "limit": float64(1e9)}), api: page("detects", record, big), outcome: "cut", limit: "result_bytes", max: tools.MaxResultBytes},
@@ -171,19 +176,16 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fakeAPI.Handle(t, c.api)
 			ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID)
-			var logs bytes.Buffer
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			logs := captureLogs(t)
 			restore := func() {}
 			if c.noRoom {
 				restore = largebody.NoRoomForTest()
 			}
 			res, err := tools.CallTool(ctx, c.tool, c.args)
 			restore()
-			slog.SetDefault(previous)
 			require.NoError(t, err)
 			text := lcqlResultText(res)
-			assert.Equal(t, c.outcome == "refused" || c.outcome == "busy", res.IsError, text[:min(len(text), 300)])
+			assert.Equal(t, c.outcome == "refused" || c.outcome == "busy" || c.fails, res.IsError, text[:min(len(text), 300)])
 
 			var lines []map[string]any
 			for line := range strings.Lines(logs.String()) {
@@ -196,11 +198,16 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 			}
 			if c.outcome == "" {
 				assert.Empty(t, lines)
+				assert.NotContains(t, text, "its answer is too large")
 				return
 			}
 			require.Len(t, lines, 1, "each is counted once")
 			got := lines[0]
 			assert.NotEmpty(t, got["time"])
+			if c.outcome == "partial" {
+				assert.NotContains(t, got, "returned_rows", "the rows of a partial answer are not counted")
+				got["returned_rows"] = float64(0)
+			}
 			rows, size := got["returned_rows"].(float64), got["returned_bytes"].(float64)
 			for _, k := range []string{"time", "returned_rows", "returned_bytes"} {
 				delete(got, k)
@@ -214,7 +221,6 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 				"outcome": c.outcome, "limit": c.limit, "limit_value": float64(c.max)}, got)
 			switch {
 			case c.outcome == "partial":
-				assert.Zero(t, rows)
 				assert.Equal(t, float64(len(text)), size)
 			case c.outcome == "refused" || c.outcome == "busy" || c.limit == "page_bytes":
 				assert.Zero(t, rows)
@@ -229,6 +235,45 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 				assert.Positive(t, rows)
 				assert.InDelta(t, c.max, size, 4096, "filled up to the limit")
 			}
+		})
+	}
+}
+
+func captureLogs(t *testing.T) *bytes.Buffer {
+	logs := &bytes.Buffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+// A caller who leaves while the answer waits for room was not told that the server is
+// busy, and the server may not have been.
+func TestCallerWhoLeftIsNotCountedAsBusy(t *testing.T) {
+	defer largebody.NoRoomForTest()()
+	for name, handle := range map[string]tools.ToolHandler{
+		"the answer": func(ctx context.Context, _ map[string]interface{}) (*mcp.CallToolResult, error) {
+			_, err := largebody.BeforeDecode(ctx, 1<<20)
+			require.ErrorIs(t, err, largebody.ErrBusy)
+			return tools.ErrorResult(err.Error()), nil
+		},
+		"a part": func(ctx context.Context, _ map[string]interface{}) (*mcp.CallToolResult, error) {
+			_, err := largebody.BeforeDecode(ctx, 1<<20)
+			require.True(t, tools.NotePartError(ctx, err))
+			return tools.SuccessResult(map[string]interface{}{"part": "missing"}), nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := &tools.ToolRegistration{Name: "waits", Handler: handle}
+			logs := captureLogs(t)
+			left, leave := context.WithCancel(t.Context())
+			leave()
+			_, err := reg.Invoke(left, nil)
+			require.NoError(t, err)
+			assert.Empty(t, logs.String())
+			_, err = reg.Invoke(t.Context(), nil)
+			require.NoError(t, err)
+			assert.Contains(t, logs.String(), `"limit":"memory"`, "one who stays is counted")
 		})
 	}
 }
