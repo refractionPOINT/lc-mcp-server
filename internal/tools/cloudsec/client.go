@@ -200,7 +200,7 @@ func postJSON(ctx context.Context, org *lc.Organization, path string, body map[s
 		return nil, err
 	}
 	if len(respBody) > maxJSONResponseBytes {
-		return nil, fmt.Errorf("response exceeded %d bytes", maxJSONResponseBytes)
+		return nil, largebody.TooLargeError{Limit: maxJSONResponseBytes}
 	}
 	out := map[string]interface{}{}
 	if len(bytes.TrimSpace(respBody)) == 0 {

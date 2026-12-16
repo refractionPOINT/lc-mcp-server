@@ -174,7 +174,7 @@ func entityGET(ctx context.Context, org *lc.Organization, suffix string, query u
 		return nil, err
 	}
 	if len(raw) > maxJSONResponseBytes {
-		return nil, fmt.Errorf("entity response exceeds byte limit")
+		return nil, largebody.TooLargeError{Limit: maxJSONResponseBytes}
 	}
 	var response map[string]interface{}
 	if err := largebody.Unmarshal(ctx, raw, &response); errors.Is(err, largebody.ErrBusy) {

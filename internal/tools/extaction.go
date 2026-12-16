@@ -396,7 +396,7 @@ func ExtensionRequestOnce(ctx context.Context, org *lc.Organization, extension, 
 			return nil, &ExtensionHTTPError{Status: response.StatusCode, Body: text}
 		}
 		if len(raw) > maxExtensionResponseBytes {
-			return nil, fmt.Errorf("the extension's answer exceeded %d bytes; the request was processed", maxExtensionResponseBytes)
+			return nil, fmt.Errorf("the request was processed: %w", largebody.TooLargeError{Limit: maxExtensionResponseBytes})
 		}
 		out := lc.Dict{}
 		if len(strings.TrimSpace(string(raw))) == 0 {

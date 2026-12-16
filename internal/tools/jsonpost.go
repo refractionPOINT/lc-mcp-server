@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -68,7 +69,7 @@ func PostJSON(ctx context.Context, org *lc.Organization, path string, body inter
 		}
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("POST %s failed with status %d: %s", path, status, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("POST %s failed with status %d: %s", path, status, largebody.ErrorText(respBody))
 	}
 
 	if out == nil {
@@ -101,6 +102,9 @@ func postJSONOnce(ctx context.Context, jwt string, url string, raw []byte) (int,
 	defer resp.Body.Close()
 
 	respBody, err := largebody.ReadAll(resp.Body)
+	if errors.As(err, &largebody.TooLargeError{}) && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		err = nil // refused: the status and the start of the body say why
+	}
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("failed to read response body: %w", err)
 	}

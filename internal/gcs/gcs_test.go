@@ -573,9 +573,11 @@ func TestWrapMCPResultAnswerForAStoredResult(t *testing.T) {
 	})
 
 	t.Run("a field too large for a small answer is left in the file", func(t *testing.T) {
-		answer, _ := wrapText(t, `{"truncated":true,"note":"`+strings.Repeat("a", 5000)+`"}`)
+		answer, _ := wrapText(t, `{"truncated":true,"note":"`+strings.Repeat("a", 10_000)+`","next_cursor":"`+strings.Repeat("c", 8192)+`"}`)
 		assert.Equal(t, true, answer["truncated"])
 		assert.NotContains(t, answer, "note")
+		assert.Equal(t, []any{"note"}, answer["fields_only_in_stored_result"])
+		assert.Len(t, answer["next_cursor"], 8192, "the longest cursor there is")
 	})
 
 	t.Run("a list", func(t *testing.T) {

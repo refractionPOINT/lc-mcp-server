@@ -678,3 +678,14 @@ type googleapiErrorForTest struct {
 func (g *googleapiErrorForTest) toError() error {
 	return &googleapi.Error{Code: g.code, Message: g.msg}
 }
+
+// NewFakeManager returns a manager that stores results in memory, and how many it
+// has stored, for the tests outside this package that the tools need.
+func NewFakeManager(t *testing.T) (*Manager, func() int) {
+	store := newFakeStore()
+	return newTestManager(t, store), func() int {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return store.createCalls
+	}
+}

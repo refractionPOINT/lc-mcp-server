@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -127,13 +128,15 @@ func EstimateTokenCount(data interface{}) (int, error) {
 }
 
 // maxCarriedFieldBytes is the largest field carried from a stored result into
-// the answer that links to it, so that the answer stays small.
-const maxCarriedFieldBytes = 4 << 10
+// the answer that links to it, so that the answer stays small. Cursors run to
+// 8 KiB.
+const maxCarriedFieldBytes = 9 << 10
 
 // completenessFields returns the top-level fields by which a tool says that its
 // result is cut short or incomplete, why, and where the rest starts. The answer
 // that replaces a stored result carries them: without them it reads as a complete
-// result, and the caller has to download the result to learn that it is not.
+// result, and the caller has to download the result to learn that it is not. A
+// field too large to carry is named in "fields_only_in_stored_result".
 func completenessFields(data interface{}) map[string]json.RawMessage {
 	encoded, err := encodeJSON(data)
 	if err != nil {
@@ -152,6 +155,7 @@ func completenessFields(data interface{}) map[string]json.RawMessage {
 		return nil // not an object
 	}
 	out := map[string]json.RawMessage{}
+	left := []string{}
 	for name, value := range map[string]json.RawMessage{
 		"has_more":         fields.HasMore,
 		"truncated":        fields.Truncated,
@@ -166,7 +170,13 @@ func completenessFields(data interface{}) map[string]json.RawMessage {
 		}
 		if len(value) <= maxCarriedFieldBytes {
 			out[name] = value
+		} else {
+			left = append(left, name)
 		}
+	}
+	if len(left) > 0 {
+		slices.Sort(left)
+		out["fields_only_in_stored_result"], _ = json.Marshal(left) // strings always encode
 	}
 	return out
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -1231,10 +1232,10 @@ func (reg *ToolRegistration) Invoke(ctx context.Context, args map[string]interfa
 	return result, err
 }
 
-// tooLargeText is in the error of every API answer refused for its size: by the
-// SDK (lc.ResponseTooLargeError) and by this server (largebody.TooLargeError),
-// and by the product API clients.
-var tooLargeText = []string{"the response is larger than the limit of ", "response exceeded "}
+// tooLargeText is in the error of every API answer refused for its size: the SDK's
+// lc.ResponseTooLargeError, and largebody.TooLargeError from this server's own
+// clients.
+var tooLargeText = regexp.MustCompile(`the response is larger than the limit of \d+ (MiB|bytes)`)
 
 // tooLargeNote tells the caller what that means.
 const tooLargeNote = "The request was carried out, but its answer is too large to return. " +
@@ -1248,10 +1249,8 @@ func explainTooLarge(result *mcp.CallToolResult) {
 		return
 	}
 	for i, c := range result.Content {
-		text, ok := c.(mcp.TextContent)
-		tooLarge := func(s string) bool { return strings.Contains(text.Text, s) }
 		// An indirect dispatch comes through here twice.
-		if ok && slices.ContainsFunc(tooLargeText, tooLarge) && !strings.Contains(text.Text, tooLargeNote) {
+		if text, ok := c.(mcp.TextContent); ok && tooLargeText.MatchString(text.Text) && !strings.Contains(text.Text, tooLargeNote) {
 			text.Text += ". " + tooLargeNote
 			result.Content[i] = text
 		}
@@ -1476,7 +1475,8 @@ func validateParameterType(name string, value interface{}, expectedType string) 
 }
 
 // CallTool is the core function for calling a registered tool by name.
-// It handles tool lookup, parameter validation, OID switching, and GCS wrapping.
+// It handles tool lookup, parameter validation and OID switching. A large result
+// comes back whole: the transport that answers the caller stores it, once.
 // This function provides a unified code path for internal tool calls.
 //
 // Parameters:
@@ -1544,16 +1544,5 @@ func CallTool(ctx context.Context, toolName string, args map[string]interface{})
 	}
 
 	// Call the handler
-	result, err := reg.Invoke(ctx, args)
-	if err != nil {
-		return result, err
-	}
-
-	// Wrap large results with GCS
-	wrappedResult := gcs.WrapMCPResult(ctx, result, toolName)
-	if mcpResult, ok := wrappedResult.(*mcp.CallToolResult); ok {
-		return mcpResult, nil
-	}
-
-	return result, nil
+	return reg.Invoke(ctx, args)
 }

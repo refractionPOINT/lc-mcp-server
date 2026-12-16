@@ -108,6 +108,5 @@ func handleLCCallTool(ctx context.Context, args map[string]interface{}) (*mcp.Ca
 	// - Tool lookup (already done above, but CallTool rechecks)
 	// - Parameter validation against schema
 	// - OID switching for tools that require it
-	// - GCS wrapping for large results
 	return tools.CallTool(ctx, toolName, params)
 }

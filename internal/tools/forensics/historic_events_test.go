@@ -67,8 +67,8 @@ func (s *eventsAPI) handler(t *testing.T) http.HandlerFunc {
 			}
 			events = append(events, e)
 		}
-		assert.Equal(t, "false", r.URL.Query().Get("is_compressed"), "compressed events cannot be read in part")
-		resp := map[string]any{"events": events}
+		assert.Equal(t, "true", r.URL.Query().Get("is_compressed"), "the API decodes a page that is not whole")
+		resp := map[string]any{"events": testutil.Compressed(events)}
 		if n < s.pages {
 			resp["next_cursor"] = fmt.Sprintf("p%d", n+1)
 		}

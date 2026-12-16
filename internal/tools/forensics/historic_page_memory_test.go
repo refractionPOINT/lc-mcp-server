@@ -30,7 +30,7 @@ func TestHistoricEventsMemoryOnOneHugePage(t *testing.T) {
 		for _, n := range []int{1, testutil.CallsPerInstance} {
 			t.Run(name, func(t *testing.T) {
 				fakeAPI.Handle(t, func(w http.ResponseWriter, _ *http.Request) {
-					testutil.WriteHugeRecordPage(w, "events", c.record, 200<<20)
+					testutil.WriteHugeCompressedPage(w, "events", c.record, 200<<20)
 				})
 				answers, failed, peak := fakeAPI.CallAtOnce(t, eventsTestOID, n, call)
 				assert.Less(t, peak, uint64(testutil.InstanceBudget))

@@ -1,6 +1,10 @@
 package testutil
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"runtime"
 	"runtime/metrics"
@@ -19,6 +23,34 @@ func WriteHugeSearchPage(w io.Writer, row string, size int) {
 // object whose records are the array field, such as historic events.
 func WriteHugeRecordPage(w io.Writer, field, record string, size int) {
 	writeHuge(w, `{"`+field+`":[`, record, size, `],"next_cursor":""}`)
+}
+
+// WriteHugeCompressedPage is WriteHugeRecordPage for an API asked for a
+// compressed page: the array is a string, the base64 of its gzip.
+func WriteHugeCompressedPage(w io.Writer, field, record string, size int) {
+	if _, err := io.WriteString(w, `{"`+field+`":"`); err != nil {
+		return
+	}
+	b64 := base64.NewEncoder(base64.StdEncoding, w)
+	z, _ := gzip.NewWriterLevel(b64, gzip.BestSpeed) // fails only for an unknown level
+	writeHuge(z, "[", record, size, "]")
+	_ = z.Close() // the reader may have stopped
+	_ = b64.Close()
+	_, _ = io.WriteString(w, `","next_cursor":""}`)
+}
+
+// Compressed is v the way the API compresses a list: the base64 of the gzip of
+// its JSON.
+func Compressed(v any) string {
+	b := bytes.Buffer{}
+	b64 := base64.NewEncoder(base64.StdEncoding, &b)
+	z := gzip.NewWriter(b64)
+	if err := json.NewEncoder(z).Encode(v); err != nil {
+		panic(err)
+	}
+	_ = z.Close() // writes to memory do not fail
+	_ = b64.Close()
+	return b.String()
 }
 
 func writeHuge(w io.Writer, head, row string, size int, tail string) {

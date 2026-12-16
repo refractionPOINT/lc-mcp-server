@@ -32,7 +32,7 @@ func pushProvenance(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return tools.ErrorResultf("provenance push failed: %s", describeErr(err)), nil
 	}
 	if len(response) > 1<<20 {
-		return tools.ErrorResult("provenance response exceeded bound"), nil
+		return tools.ErrorResult(largebody.TooLargeError{Limit: 1 << 20}.Error()), nil
 	}
 	var decoded map[string]interface{}
 	if err := largebody.Unmarshal(ctx, response, &decoded); errors.Is(err, largebody.ErrBusy) {
@@ -66,7 +66,7 @@ func readProvenance(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return tools.ErrorResult("provenance read failed"), nil
 	}
 	if len(response) > 8<<20 {
-		return tools.ErrorResult("provenance response exceeded bound"), nil
+		return tools.ErrorResult(largebody.TooLargeError{Limit: 8 << 20}.Error()), nil
 	}
 	var decoded map[string]interface{}
 	if err := largebody.Unmarshal(ctx, response, &decoded); errors.Is(err, largebody.ErrBusy) {

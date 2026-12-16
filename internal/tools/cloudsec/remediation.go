@@ -135,7 +135,7 @@ func requestJSON(ctx context.Context, org *lc.Organization, method, path string,
 		return nil, err
 	}
 	if int64(len(body)) > maxJSONResponseBytes {
-		return nil, fmt.Errorf("response exceeded %d bytes", maxJSONResponseBytes)
+		return nil, largebody.TooLargeError{Limit: maxJSONResponseBytes}
 	}
 	out := map[string]interface{}{}
 	if len(strings.TrimSpace(string(body))) == 0 {

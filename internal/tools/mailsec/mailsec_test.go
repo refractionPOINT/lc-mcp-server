@@ -451,7 +451,7 @@ func TestPrivilegedEMLResponseHasRoomBeyondOrdinaryJSONCap(t *testing.T) {
 		return response(200, data), nil
 	})
 	ordinary := call(t, ctx, "mailsec_get_message", map[string]interface{}{"msg_uuid": "message"}, true)
-	if !strings.Contains(resultText(t, ordinary), "response exceeded") {
+	if !strings.Contains(resultText(t, ordinary), "the response is larger than the limit of 16 MiB") {
 		t.Fatal("ordinary JSON response cap was not enforced")
 	}
 	call(t, ctx, "mailsec_get_message_eml", map[string]interface{}{"msg_uuid": "message", "justification": "Incident investigation"}, false)

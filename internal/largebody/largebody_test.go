@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -89,7 +91,41 @@ func TestGateWaitsForRoom(t *testing.T) {
 		time.AfterFunc(20*time.Millisecond, cancel)
 		_, err := g.enter(ctx, 200)
 		require.ErrorIs(t, err, context.Canceled)
-		require.NotErrorIs(t, err, ErrBusy)
+		require.ErrorIs(t, err, ErrBusy, "the request was still carried out")
+	})
+	t.Run("what needs less gets in meanwhile", func(t *testing.T) {
+		g := testGate(func() uint64 { return 700 }, func() {})
+		ctx, cancel := context.WithCancel(context.Background())
+		large := make(chan error, 1)
+		go func() {
+			_, err := g.enter(ctx, 500)
+			large <- err
+		}()
+		for range 5 {
+			time.Sleep(pollEvery / 5)
+			small, stop := context.WithTimeout(context.Background(), time.Second)
+			leave, err := g.enter(small, 100)
+			stop()
+			require.NoError(t, err)
+			leave()
+		}
+		cancel()
+		require.ErrorIs(t, <-large, context.Canceled)
+	})
+	t.Run("a heap that stays full is not collected over and over", func(t *testing.T) {
+		collected := atomic.Int32{}
+		g := testGate(func() uint64 { return 900 }, func() { collected.Add(1) })
+		g.maxWait = collectEvery * 3 / 2
+		wg := sync.WaitGroup{}
+		for range 20 {
+			wg.Go(func() {
+				_, err := g.enter(context.Background(), 200)
+				assert.ErrorIs(t, err, ErrBusy)
+			})
+		}
+		wg.Wait()
+		require.LessOrEqual(t, collected.Load(), int32(2))
+		require.Positive(t, collected.Load())
 	})
 	t.Run("what needs more than there can ever be still gets in", func(t *testing.T) {
 		g := testGate(func() uint64 { return 400 }, func() {})
@@ -107,7 +143,8 @@ func TestReadUpTo(t *testing.T) {
 	for _, c := range []struct{ size, limit, want int }{
 		{0, 10, 0}, {10, 10, 10}, {11, 10, 11}, {1000, 10, 11},
 		{MaxBytes, MaxBytes, MaxBytes}, {MaxBytes + 5, MaxBytes, MaxBytes + 1},
-		{MaxBytes + 5, MaxBytes * 2, MaxBytes + 5}, {MaxBytes * 3, MaxBytes * 2, MaxBytes*2 + 1},
+		{sharedBytes + 5, sharedBytes, sharedBytes + 1},
+		{sharedBytes + 5, sharedBytes * 2, sharedBytes + 5}, {sharedBytes * 3, sharedBytes * 2, sharedBytes*2 + 1},
 	} {
 		n, release, err := read(c.size, c.limit)
 		require.NoError(t, err)
@@ -115,20 +152,20 @@ func TestReadUpTo(t *testing.T) {
 		require.Equal(t, c.want, n, "%+v", c)
 	}
 
-	t.Run("one larger than MaxBytes at a time", func(t *testing.T) {
+	t.Run("one larger than sharedBytes at a time", func(t *testing.T) {
 		previous := oversize
 		oversize = newGate()
 		oversize.maxWait = 20 * time.Millisecond
 		defer func() { oversize = previous }()
 
-		_, release, err := read(MaxBytes+5, MaxBytes*2)
+		_, release, err := read(sharedBytes+5, sharedBytes*2)
 		require.NoError(t, err)
-		_, _, err = read(MaxBytes+5, MaxBytes*2)
+		_, _, err = read(sharedBytes+5, sharedBytes*2)
 		require.ErrorIs(t, err, ErrBusy)
-		_, _, err = read(MaxBytes, MaxBytes*2)
+		_, _, err = read(sharedBytes, sharedBytes*2)
 		require.NoError(t, err, "one that is not does not wait")
 		release()
-		_, release, err = read(MaxBytes+5, MaxBytes*2)
+		_, release, err = read(sharedBytes+5, sharedBytes*2)
 		require.NoError(t, err)
 		release()
 	})
@@ -137,7 +174,7 @@ func TestReadUpTo(t *testing.T) {
 		broken := iotest.ErrReader(errors.New("cut"))
 		_, _, err := ReadUpTo(context.Background(), broken, 10)
 		require.ErrorContains(t, err, "cut")
-		_, _, err = ReadUpTo(context.Background(), &cutReader{n: MaxBytes + 100}, MaxBytes*2)
+		_, _, err = ReadUpTo(context.Background(), &cutReader{n: sharedBytes + 100}, sharedBytes*2)
 		require.ErrorContains(t, err, "cut")
 		require.Empty(t, oversize.slot)
 	})
@@ -159,8 +196,9 @@ func TestReadAll(t *testing.T) {
 	raw, err := ReadAll(strings.NewReader(strings.Repeat("x", MaxBytes)))
 	require.NoError(t, err)
 	require.Len(t, raw, MaxBytes)
-	_, err = ReadAll(strings.NewReader(strings.Repeat("x", MaxBytes+1)))
+	raw, err = ReadAll(strings.NewReader(strings.Repeat("x", MaxBytes+1)))
 	require.ErrorAs(t, err, &TooLargeError{})
+	require.Len(t, raw, MaxBytes, "an error page is still quoted")
 }
 
 func TestUnmarshal(t *testing.T) {

@@ -87,9 +87,6 @@ func request(ctx context.Context, method, suffix string, query url.Values, body 
 		if readErr != nil {
 			return nil, fmt.Errorf("could not read the outcome; a write may already have completed: %w", readErr)
 		}
-		if len(raw) > responseLimit {
-			return nil, fmt.Errorf("response exceeded %d bytes", responseLimit)
-		}
 		// Authentication is checked before any action. Only an explicit 401 can
 		// refresh once; 429/5xx/timeouts never cause a second write.
 		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && org.RefreshJWT(0) != "" {
@@ -97,7 +94,10 @@ func request(ctx context.Context, method, suffix string, query url.Values, body 
 			continue
 		}
 		if response.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(raw)))
+			return nil, fmt.Errorf("HTTP %d: %s", response.StatusCode, largebody.ErrorText(raw))
+		}
+		if len(raw) > responseLimit {
+			return nil, largebody.TooLargeError{Limit: int64(responseLimit)}
 		}
 		var out map[string]interface{}
 		if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
