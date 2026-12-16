@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
@@ -113,7 +113,7 @@ type gatewayRemote struct{ org *lc.Organization }
 func (g gatewayRemote) oid() string { return g.org.GetOID() }
 
 func (g gatewayRemote) getRun(ctx context.Context, runID string) (map[string]interface{}, error) {
-	return decodeRaw(rawRequest(ctx, g.org, http.MethodGet, orgPath(g.org, "remediations/"+runID), nil, nil, defaultTimeout, maxJSONResponseBytes))
+	return requestJSON(ctx, g.org, http.MethodGet, orgPath(g.org, "remediations/"+runID), nil, nil, defaultTimeout)
 }
 
 func (g gatewayRemote) decide(ctx context.Context, runID, decision string, body map[string]interface{}) (map[string]interface{}, error) {
@@ -128,7 +128,9 @@ var newRemediationRemote = func(ctx context.Context) (remediationRemote, error) 
 	return gatewayRemote{org: org}, nil
 }
 
-func decodeRaw(body []byte, err error) (map[string]interface{}, error) {
+// requestJSON is rawRequest for a route that answers with a JSON object.
+func requestJSON(ctx context.Context, org *lc.Organization, method, path string, query url.Values, reqBody []byte, timeout time.Duration) (map[string]interface{}, error) {
+	body, err := rawRequest(ctx, org, method, path, query, reqBody, timeout, maxJSONResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +141,7 @@ func decodeRaw(body []byte, err error) (map[string]interface{}, error) {
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return out, nil
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := largebody.Unmarshal(ctx, body, &out); err != nil {
 		return nil, fmt.Errorf("invalid JSON response: %w", err)
 	}
 	return out, nil
@@ -148,7 +150,7 @@ func decodeRaw(body []byte, err error) (map[string]interface{}, error) {
 // rawJSON is a JSON read for tools that need a url.Values query.
 func rawJSON(ctx context.Context, org *lc.Organization, method, suffix string, query url.Values) (*mcp.CallToolResult, error) {
 	path := orgPath(org, suffix)
-	resp, err := decodeRaw(rawRequest(ctx, org, method, path, query, nil, defaultTimeout, maxJSONResponseBytes))
+	resp, err := requestJSON(ctx, org, method, path, query, nil, defaultTimeout)
 	if err != nil {
 		return tools.ErrorResultf("cloudsec request to %s failed: %s", path, describeErr(err)), nil
 	}

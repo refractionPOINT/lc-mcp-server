@@ -293,7 +293,7 @@ func RegisterRunSavedQuery() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit, tools.MaxResultBytes)
+			rows, err := tools.CollectLCQLRows(ctx, iter, limit, tools.MaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}

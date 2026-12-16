@@ -239,7 +239,7 @@ func TestGetPayloadInline(t *testing.T) {
 
 func TestGetPayloadInlineSizeLimit(t *testing.T) {
 	store := newStore(t)
-	store.data["huge.bin"] = make([]byte, maxInlineDownloadBytes+1)
+	store.data["huge.bin"] = make([]byte, tools.MaxInlineDownloadBytes+1)
 	res := call(t, httpCtx(t), "get_payload", map[string]interface{}{"name": "huge.bin"})
 	require.True(t, res.IsError)
 	assert.Contains(t, text(res), "limit for inline retrieval")

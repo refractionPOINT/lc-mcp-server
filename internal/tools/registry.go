@@ -1222,10 +1222,40 @@ func (reg *ToolRegistration) SkipsAIAgentPermissionCheck() bool {
 
 // Invoke runs the tool's handler.
 func (reg *ToolRegistration) Invoke(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	handle := reg.Handler
 	if reg.Tool != nil {
-		return reg.Tool.Handle(ctx, args)
+		handle = reg.Tool.Handle
 	}
-	return reg.Handler(ctx, args)
+	result, err := handle(ctx, args)
+	explainTooLarge(result)
+	return result, err
+}
+
+// tooLargeText is in the error of every API answer refused for its size: by the
+// SDK (lc.ResponseTooLargeError) and by this server (largebody.TooLargeError),
+// and by the product API clients.
+var tooLargeText = []string{"the response is larger than the limit of ", "response exceeded "}
+
+// tooLargeNote tells the caller what that means.
+const tooLargeNote = "The request was carried out, but its answer is too large to return. " +
+	"To get an answer, ask for less: narrow the filters, the time range or the page size."
+
+// explainTooLarge adds tooLargeNote to an error result that needs it. It is done
+// here, on the text, because any tool can meet such an answer, and each puts
+// errors into its result in its own way.
+func explainTooLarge(result *mcp.CallToolResult) {
+	if result == nil || !result.IsError {
+		return
+	}
+	for i, c := range result.Content {
+		text, ok := c.(mcp.TextContent)
+		tooLarge := func(s string) bool { return strings.Contains(text.Text, s) }
+		// An indirect dispatch comes through here twice.
+		if ok && slices.ContainsFunc(tooLargeText, tooLarge) && !strings.Contains(text.Text, tooLargeNote) {
+			text.Text += ". " + tooLargeNote
+			result.Content[i] = text
+		}
+	}
 }
 
 // aiAgentOperateDocsURL documents the ai_agent.operate permission and how to grant it.

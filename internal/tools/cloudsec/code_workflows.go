@@ -339,7 +339,7 @@ func handleImageRead(ctx context.Context, args map[string]interface{}, suffix st
 	if e != nil {
 		return tools.ErrorResultf("failed to get organization: %v", e), nil
 	}
-	resp, e := decodeRaw(rawRequest(ctx, org, http.MethodGet, orgPath(org, suffix), queryValues(q), nil, defaultTimeout, maxJSONResponseBytes))
+	resp, e := requestJSON(ctx, org, http.MethodGet, orgPath(org, suffix), queryValues(q), nil, defaultTimeout)
 	if e != nil {
 		return tools.ErrorResultf("image read failed: %s", describeErr(e)), nil
 	}
@@ -365,7 +365,7 @@ func readProductGET(ctx context.Context, suffix string, query lc.Dict) (*mcp.Cal
 	if err != nil {
 		return tools.ErrorResultf("failed to get organization: %v", err), nil
 	}
-	response, err := decodeRaw(rawRequest(ctx, org, http.MethodGet, orgPath(org, suffix), queryValues(query), nil, defaultTimeout, maxJSONResponseBytes))
+	response, err := requestJSON(ctx, org, http.MethodGet, orgPath(org, suffix), queryValues(query), nil, defaultTimeout)
 	if err != nil {
 		return tools.ErrorResultf("cloudsec read failed: %s", describeErr(err)), nil
 	}

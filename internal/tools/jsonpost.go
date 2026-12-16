@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 // lcAPIRoot is the LimaCharlie REST API root for this process: whatever
@@ -77,7 +77,7 @@ func PostJSON(ctx context.Context, org *lc.Organization, path string, body inter
 	if len(bytes.TrimSpace(respBody)) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(respBody, out); err != nil {
+	if err := largebody.Unmarshal(ctx, respBody, out); err != nil {
 		return fmt.Errorf("failed to decode response from %s: %w", path, err)
 	}
 	return nil
@@ -100,7 +100,7 @@ func postJSONOnce(ctx context.Context, jwt string, url string, raw []byte) (int,
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := largebody.ReadAll(resp.Body)
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("failed to read response body: %w", err)
 	}

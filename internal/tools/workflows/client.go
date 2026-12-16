@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
@@ -121,7 +123,9 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 			return nil, &gatewayError{Status: response.StatusCode, Message: errorMessage(raw)}
 		}
 		var out map[string]interface{}
-		if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
+			return nil, err
+		} else if err != nil || out == nil {
 			return nil, fmt.Errorf("the workflows API did not answer with a JSON object")
 		}
 		return out, nil

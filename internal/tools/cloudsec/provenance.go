@@ -3,12 +3,15 @@ package cloudsec
 import (
 	"context"
 	"encoding/json"
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
 func registerProvenance() {
@@ -32,7 +35,9 @@ func pushProvenance(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return tools.ErrorResult("provenance response exceeded bound"), nil
 	}
 	var decoded map[string]interface{}
-	if json.Unmarshal(response, &decoded) != nil {
+	if err := largebody.Unmarshal(ctx, response, &decoded); errors.Is(err, largebody.ErrBusy) {
+		return tools.ErrorResult(err.Error()), nil
+	} else if err != nil {
 		return tools.ErrorResult("invalid provenance response"), nil
 	}
 	return tools.SuccessResult(decoded), nil
@@ -64,7 +69,9 @@ func readProvenance(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return tools.ErrorResult("provenance response exceeded bound"), nil
 	}
 	var decoded map[string]interface{}
-	if json.Unmarshal(response, &decoded) != nil {
+	if err := largebody.Unmarshal(ctx, response, &decoded); errors.Is(err, largebody.ErrBusy) {
+		return tools.ErrorResult(err.Error()), nil
+	} else if err != nil {
 		return tools.ErrorResult("invalid provenance response"), nil
 	}
 	return tools.SuccessResult(decoded), nil

@@ -131,9 +131,9 @@ func EstimateTokenCount(data interface{}) (int, error) {
 const maxCarriedFieldBytes = 4 << 10
 
 // completenessFields returns the top-level fields by which a tool says that its
-// result is cut short or incomplete, and why. The answer that replaces a stored
-// result carries them: without them it reads as a complete result, and the
-// caller has to download the result to learn that it is not.
+// result is cut short or incomplete, why, and where the rest starts. The answer
+// that replaces a stored result carries them: without them it reads as a complete
+// result, and the caller has to download the result to learn that it is not.
 func completenessFields(data interface{}) map[string]json.RawMessage {
 	encoded, err := encodeJSON(data)
 	if err != nil {
@@ -145,6 +145,8 @@ func completenessFields(data interface{}) map[string]json.RawMessage {
 		TruncatedReason json.RawMessage `json:"truncated_reason"`
 		Partial         json.RawMessage `json:"partial"`
 		Note            json.RawMessage `json:"note"`
+		Error           json.RawMessage `json:"error"`
+		NextCursor      json.RawMessage `json:"next_cursor"`
 	}
 	if err := json.Unmarshal(encoded, &fields); err != nil {
 		return nil // not an object
@@ -156,8 +158,13 @@ func completenessFields(data interface{}) map[string]json.RawMessage {
 		"truncated_reason": fields.TruncatedReason,
 		"partial":          fields.Partial,
 		"note":             fields.Note,
+		"error":            fields.Error,
+		"next_cursor":      fields.NextCursor,
 	} {
-		if len(value) > 0 && len(value) <= maxCarriedFieldBytes {
+		if s := string(value); s == "" || s == "null" || s == `""` {
+			continue // says nothing
+		}
+		if len(value) <= maxCarriedFieldBytes {
 			out[name] = value
 		}
 	}

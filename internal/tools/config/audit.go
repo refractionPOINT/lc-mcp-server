@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -20,13 +21,13 @@ func RegisterListAuditLogs() {
 		Profile:     "platform_admin",
 		RequiresOID: true,
 		Schema: mcp.NewTool("list_audit_logs",
-			mcp.WithDescription("List org audit logs"),
+			mcp.WithDescription("List org audit logs. Returns {events, count}; a result cut short by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest."),
 			mcp.WithNumber("start",
 				mcp.Description("Start of the window to query, in unix seconds")),
 			mcp.WithNumber("end",
 				mcp.Description("End of the window to query, in unix seconds")),
 			mcp.WithNumber("limit",
-				mcp.Description("Cap on the total number of audit entries returned (0 = no cap)")),
+				mcp.Description(fmt.Sprintf("Cap on the total number of audit entries returned (0 = no cap). Results are also cut at %d MiB of entries whatever the limit.", tools.MaxResultBytes>>20))),
 			mcp.WithString("event_type",
 				mcp.Description("Restrict the results to a single audit event type")),
 			mcp.WithString("sid",
@@ -56,15 +57,22 @@ func RegisterListAuditLogs() {
 				opts.SID = v
 			}
 
-			logs, err := org.GetAuditLogs(opts)
+			logs, stopped, err := tools.CollectRecords[lc.Dict](ctx, opts.Limit, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
+				opts.Cursor = cursor
+				return org.AuditLogsLimited(ctx, opts, limits)
+			})
 			if err != nil {
 				return tools.ErrorResultf("failed to get audit logs: %v", err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
-				"events": logs,
-				"count":  len(logs),
-			}), nil
+			result := map[string]interface{}{
+				"events": logs.Rows,
+				"count":  logs.Len(),
+			}
+			if stopped == tools.TruncatedMaxResultBytes { // the caller's own limit adds nothing
+				tools.SetTruncation(result, stopped, logs.Len(), "narrow the time range, or filter by event_type or sid")
+			}
+			return tools.SuccessResult(result), nil
 		},
 	})
 }

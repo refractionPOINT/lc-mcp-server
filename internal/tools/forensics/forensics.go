@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
+	"math"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -570,22 +570,6 @@ func RegisterGetRegistryKeys() {
 	})
 }
 
-// stopHistoricEvents returns a function that stops the SDK's historic events
-// pager behind events, once however often it is called. Closing alone is not
-// enough when the caller leaves before the pager is done: the pager may be
-// between pages, and it reports a failed page with a send that does not watch
-// for the close, which would block it forever with nobody reading. So the
-// stop also drains events until the pager closes it.
-func stopHistoricEvents(closeFunc func(), events <-chan lc.IteratedEvent) func() {
-	return sync.OnceFunc(func() {
-		closeFunc()
-		go func() {
-			for range events {
-			}
-		}()
-	})
-}
-
 // RegisterGetHistoricEvents registers the get_historic_events tool
 func RegisterGetHistoricEvents() {
 	tools.RegisterTool(&tools.ToolRegistration{
@@ -632,9 +616,9 @@ func RegisterGetHistoricEvents() {
 			}
 
 			// Get historic events using the SDK method
-			limit := 1000
-			if limitParam, ok := args["limit"].(float64); ok {
-				limit = int(limitParam)
+			limit := tools.DefaultRowLimit
+			if limitParam, ok := args["limit"].(float64); ok && limitParam >= 1 {
+				limit = int(min(limitParam, math.MaxInt32))
 			}
 			req := lc.HistoricEventsRequest{
 				Start: int64(start),
@@ -646,52 +630,28 @@ func RegisterGetHistoricEvents() {
 				req.EventType = eventType
 			}
 
-			eventChan, closeFunc, err := org.GetHistoricEvents(sid, req)
-			if err != nil {
-				return tools.ErrorResultf("failed to get historic events: %v", err), nil
-			}
-			stop := stopHistoricEvents(closeFunc, eventChan)
-			defer stop()
-
-			// The SDK reports a mid-iteration page failure by pushing an
-			// IteratedEvent carrying only an Error and then stopping, so the
-			// events collected so far are a partial result, not a complete one.
-			// Events stop at the result size cap whatever the limit; the pager
-			// is stopped there at once (see stopHistoricEvents).
-			events := tools.NewBoundedRows(tools.MaxResultBytes, 64)
-			fetchErr := ""
-			capped := false
-			for event := range eventChan {
-				if event.Error != "" {
-					fetchErr = event.Error
-					break
-				}
-				kept, err := events.Add(event.Data)
-				if err != nil {
-					return tools.ErrorResultf("failed to get historic events: %v", err), nil
-				}
-				if !kept {
-					capped = true
-					stop()
-					break
-				}
-			}
+			// A page that fails leaves the events read before it as a partial
+			// result, not a complete one.
+			events, stopped, fetchErr := tools.CollectRecords[lc.Event](ctx, limit, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
+				req.Cursor = cursor
+				return org.HistoricEventsLimited(ctx, sid, req, limits)
+			})
 
 			result := map[string]interface{}{
 				"events": events.Rows,
 				"count":  events.Len(),
 			}
-			if capped {
+			if stopped == tools.TruncatedMaxResultBytes {
 				// A deliberate cut, not a failure: the events returned are
 				// complete up to here, so "truncated" (a failed page) stays
 				// unset.
 				tools.SetTruncation(result, tools.TruncatedMaxResultBytes, events.Len(), "narrow the time range or filter by event_type")
 			}
-			if fetchErr != "" {
+			if fetchErr != nil {
 				// Partial result: the events above are valid, the pagination
 				// stopped early. Callers must treat this as incomplete.
 				result["truncated"] = true
-				result["error"] = fetchErr
+				result["error"] = fetchErr.Error()
 			}
 
 			return tools.SuccessResult(result), nil
