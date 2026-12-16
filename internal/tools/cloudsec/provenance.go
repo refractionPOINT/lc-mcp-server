@@ -27,12 +27,12 @@ func pushProvenance(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	if err != nil {
 		return tools.ErrorResult("organization authentication required"), nil
 	}
-	response, err := rawRequest(ctx, org, http.MethodPost, orgPath(org, "code/provenance"), nil, []byte(raw), 15*time.Second, 1<<20)
+	response, err := rawRequest(ctx, org, http.MethodPost, orgPath(org, "code/provenance"), nil, []byte(raw), 15*time.Second, largebody.SmallBytes)
 	if err != nil {
 		return tools.ErrorResultf("provenance push failed: %s", describeErr(err)), nil
 	}
-	if len(response) > 1<<20 {
-		return tools.ErrorResult(largebody.TooLargeError{Limit: 1 << 20}.Error()), nil
+	if len(response) > largebody.SmallBytes {
+		return tools.ErrorResult(largebody.TooLargeError{Limit: largebody.SmallBytes}.Error()), nil
 	}
 	var decoded map[string]interface{}
 	if err := largebody.Unmarshal(ctx, response, &decoded); errors.Is(err, largebody.ErrBusy) {
@@ -61,12 +61,12 @@ func readProvenance(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	if repo := query.Get("repo_urn"); repo != "" && !strings.HasPrefix(repo, "lcrn:1:"+org.GetOID()+":") {
 		return tools.ErrorResult("repository must belong to this organization"), nil
 	}
-	response, err := rawRequest(ctx, org, http.MethodGet, orgPath(org, "code/provenance"), query, nil, 15*time.Second, 8<<20)
+	response, err := rawRequest(ctx, org, http.MethodGet, orgPath(org, "code/provenance"), query, nil, 15*time.Second, largebody.ModestBytes)
 	if err != nil {
 		return tools.ErrorResult("provenance read failed"), nil
 	}
-	if len(response) > 8<<20 {
-		return tools.ErrorResult(largebody.TooLargeError{Limit: 8 << 20}.Error()), nil
+	if len(response) > largebody.ModestBytes {
+		return tools.ErrorResult(largebody.TooLargeError{Limit: largebody.ModestBytes}.Error()), nil
 	}
 	var decoded map[string]interface{}
 	if err := largebody.Unmarshal(ctx, response, &decoded); errors.Is(err, largebody.ErrBusy) {

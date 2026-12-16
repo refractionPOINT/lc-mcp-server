@@ -578,7 +578,7 @@ func RegisterGetHistoricEvents() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_events",
-			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; if pagination fails partway through it also returns truncated=true and error, and the events are a partial result. Events are also cut at the result size cap whatever the limit: such a result has has_more true, truncated_reason 'max_result_bytes' and a 'note' saying how to get the rest."),
+			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; a result cut short by the limit, the default one included, or by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. If pagination fails partway through it returns truncated=true and error instead, and the events are a partial result."),
 			mcp.WithString("sid",
 				mcp.Required(),
 				mcp.Description("Sensor ID (UUID)")),
@@ -589,7 +589,8 @@ func RegisterGetHistoricEvents() {
 				mcp.Required(),
 				mcp.Description("End timestamp in Unix epoch SECONDS (not milliseconds - millisecond values are rejected)")),
 			mcp.WithNumber("limit",
-				mcp.Description(fmt.Sprintf("Maximum number of events to return (default: 1000). Results are also cut at %d MiB of event data whatever the limit.", tools.MaxResultBytes>>20))),
+				mcp.Description(fmt.Sprintf("Maximum number of events to return. Defaults to %d when omitted. "+
+					"Results are also cut at %d MiB of event data whatever the limit.", tools.DefaultRowLimit, tools.MaxResultBytes>>20))),
 			mcp.WithString("event_type",
 				mcp.Description("Filter by event type")),
 			mcp.WithReadOnlyHintAnnotation(true),
@@ -616,9 +617,9 @@ func RegisterGetHistoricEvents() {
 			}
 
 			// Get historic events using the SDK method
-			limit := tools.DefaultRowLimit
+			limit, isDefault := tools.DefaultRowLimit, true
 			if limitParam, ok := args["limit"].(float64); ok && limitParam >= 1 {
-				limit = int(min(limitParam, math.MaxInt32))
+				limit, isDefault = int(min(limitParam, math.MaxInt32)), false
 			}
 			req := lc.HistoricEventsRequest{
 				Start: int64(start),
@@ -641,13 +642,15 @@ func RegisterGetHistoricEvents() {
 				"events": events.Rows,
 				"count":  events.Len(),
 			}
-			if stopped == tools.TruncatedMaxResultBytes {
-				// A deliberate cut, not a failure: the events returned are
-				// complete up to here, so "truncated" (a failed page) stays
-				// unset.
-				tools.SetTruncation(result, tools.TruncatedMaxResultBytes, events.Len(), "narrow the time range or filter by event_type")
+			if stopped == tools.StoppedAtLimit && isDefault {
+				stopped = tools.TruncatedDefaultRowLimit
+				tools.LogDefaultRowLimit(ctx, events)
 			}
+			// A deliberate cut, not a failure: the events returned are complete
+			// up to here, so "truncated" (a failed page) stays unset.
+			tools.SetTruncation(result, stopped, events.Len(), "narrow the time range or filter by event_type")
 			if fetchErr != nil {
+				tools.NotePartError(ctx, fetchErr)
 				// Partial result: the events above are valid, the pagination
 				// stopped early. Callers must treat this as incomplete.
 				result["truncated"] = true

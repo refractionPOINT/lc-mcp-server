@@ -15,6 +15,12 @@ import (
 // materialising an unbounded response regardless.
 const MaxInlineDownloadBytes = 25 << 20
 
+// How much of a CSV export a tool returns when the caller does not say, and at most.
+const (
+	DefaultExportBytes = 1 << 20
+	MaxExportBytes     = 8 << 20
+)
+
 // ErrDownloadTooLarge is returned for a file larger than MaxInlineDownloadBytes.
 var ErrDownloadTooLarge = errors.New("above the 25 MiB limit for inline retrieval")
 

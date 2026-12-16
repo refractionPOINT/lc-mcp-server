@@ -34,7 +34,7 @@ const (
 	// maxRequestBytes is the gateway's request body ceiling for the workflows routes.
 	maxRequestBytes = 1 << 20
 	// maxResponseBytes bounds an answer. A run's history and a simulation are bounded by the service far below it.
-	maxResponseBytes = 8 << 20
+	maxResponseBytes = largebody.ModestBytes
 )
 
 // requestTimeout is longer than the gateway's own budget for one workflows RPC (30 s plus 5 s of grace), so the

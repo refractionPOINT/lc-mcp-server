@@ -133,6 +133,7 @@ func RegisterGetEventSchemasBatch() {
 
 			for result := range results {
 				if result.err != nil {
+					tools.NotePartError(ctx, result.err)
 					errors[result.name] = result.err.Error()
 				} else {
 					schemas[result.name] = map[string]interface{}{
@@ -148,6 +149,7 @@ func RegisterGetEventSchemasBatch() {
 
 			if len(errors) > 0 {
 				response["errors"] = errors
+				tools.SetPartsMissing(response, fmt.Sprintf("%d of the %d schemas", len(errors), len(errors)+len(schemas)), "errors")
 			}
 
 			return tools.SuccessResult(response), nil

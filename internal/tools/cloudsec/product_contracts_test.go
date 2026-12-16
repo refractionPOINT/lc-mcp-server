@@ -208,12 +208,12 @@ func TestNewFindingSelectorsAndCSVRecordBoundaries(t *testing.T) {
 		}
 	}
 	doc := "id,value\n1,\"line one\nline two\"\n2,ok\n"
-	cut := truncateCSV(doc, 20)
+	cut, _, _ := truncateCSV(doc, 20)
 	assert.Equal(t, "id,value\n", strings.Split(cut, "# truncated")[0])
 	assert.NotContains(t, cut, "line one")
 	// A legitimate data row can start with '#'. Treating it as a comment would
 	// skip the opening quote and mistake a line inside its value for a row boundary.
-	cut = truncateCSV("id,value\n#finding,\"line one\nline two\nline three\"\n2,ok\n", 40)
+	cut, _, _ = truncateCSV("id,value\n#finding,\"line one\nline two\nline three\"\n2,ok\n", 40)
 	assert.Equal(t, "id,value\n", strings.Split(cut, "# truncated")[0])
 }
 

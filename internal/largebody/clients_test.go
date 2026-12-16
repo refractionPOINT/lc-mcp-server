@@ -1,7 +1,9 @@
 package largebody_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"os"
 	"testing"
@@ -78,16 +80,23 @@ func TestLargeAnswersAreDecodedOneAtATime(t *testing.T) {
 }
 
 // Every client refuses an answer over the limit, without asking for it again, and
-// the caller is told that the request was carried out and how to get an answer.
+// the caller is told that the request was carried out and how to get an answer. The
+// log line has the client's limit, so a client with one that is not in
+// largebody.Limits fails here.
 func TestAnswersOverTheLimitAreRefusedWithANote(t *testing.T) {
 	for tool, args := range clientCalls {
 		t.Run(tool, func(t *testing.T) {
 			fakeAPI.Handle(t, func(w http.ResponseWriter, _ *http.Request) {
 				testutil.WriteHugeRecordPage(w, "events", testutil.SmallRecord, 2*largebody.MaxBytes)
 			})
+			logs := bytes.Buffer{}
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 			answers, failed, _ := fakeAPI.CallAtOnce(t, testOID, 1, func(ctx context.Context) (*mcp.CallToolResult, error) {
 				return tools.CallTool(ctx, tool, args)
 			})
+			slog.SetDefault(previous)
+			assert.Regexp(t, `msg="Tool answer limited" tool=`+tool+` outcome=refused limit=response_bytes limit_value=[1-9]`, logs.String())
 			answer := answers[0][:min(len(answers[0]), 1000)]
 			assert.True(t, failed[0], answer)
 			assert.Contains(t, answer, "the response is larger than the limit of ")

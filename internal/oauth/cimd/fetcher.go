@@ -384,6 +384,9 @@ func (f *Fetcher) invalidate(ctx context.Context, key string, dropKnown bool) {
 // fetch performs the HTTP exchange and validates the document. A zero ttl
 // means "do not cache".
 func (f *Fetcher) fetch(ctx context.Context, clientID string) (*Document, time.Duration, error) {
+	// The client's own timeout, on the context, where fetch can see that it passed.
+	ctx, cancel := context.WithTimeout(ctx, f.client.Timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
 	if err != nil {
 		return nil, 0, &Error{Kind: KindInvalidClientID, Message: "invalid client_id URL"}
@@ -415,7 +418,11 @@ func (f *Fetcher) fetch(ctx context.Context, clientID string) (*Document, time.D
 		return nil, 0, invalidDoc("document is too large")
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
-	if err != nil {
+	// A body can end without an error after the time is up: closing a TLS
+	// connection first tells the server, which may then end its answer while the
+	// socket still reads. That document is cut short, not invalid: an invalid one
+	// is dropped from the cache.
+	if err != nil || ctx.Err() != nil {
 		return nil, 0, &Error{Kind: KindFetch, Message: "could not read the client metadata document"}
 	}
 	if len(body) > maxBodyBytes {

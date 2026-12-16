@@ -115,12 +115,17 @@ func TestTruncateCSV(t *testing.T) {
 	const doc = "a,b\n1,2\n3,4\n"
 
 	t.Run("a document within budget is untouched", func(t *testing.T) {
-		assert.Equal(t, doc, truncateCSV(doc, 1024))
-		assert.Equal(t, doc, truncateCSV(doc, 0))
+		for _, limit := range []int{1024, len(doc), 0} {
+			got, _, isCut := truncateCSV(doc, limit)
+			assert.Equal(t, doc, got)
+			assert.False(t, isCut)
+		}
 	})
 
 	t.Run("a cut lands on a row boundary and is announced", func(t *testing.T) {
-		got := truncateCSV(doc, 9)
+		got, rows, isCut := truncateCSV(doc, 9)
+		assert.True(t, isCut)
+		assert.Equal(t, 1, rows, "the header is not a row")
 		assert.True(t, strings.HasPrefix(got, "a,b\n1,2\n"), "got %q", got)
 		assert.NotContains(t, got, "3,4")
 		assert.Contains(t, got, "# truncated by lc-mcp-server")
@@ -128,7 +133,9 @@ func TestTruncateCSV(t *testing.T) {
 	})
 
 	t.Run("a single row longer than the budget is omitted, never returned partially", func(t *testing.T) {
-		got := truncateCSV("aaaaaaaaaaaaaaaaaaaa", 5)
+		got, rows, isCut := truncateCSV("aaaaaaaaaaaaaaaaaaaa", 5)
+		assert.True(t, isCut)
+		assert.Zero(t, rows)
 		assert.NotContains(t, got, "aaaaa")
 		assert.Contains(t, got, "# truncated by lc-mcp-server")
 	})
