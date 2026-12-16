@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// hugePageRow is the shape that costs most to decode: a page of these takes
+// hugePageRow is the shape of a small aggregation row: a page of these takes
 // about 18 times its size once decoded.
 const hugePageRow = `{"mtd":{"id":"","ts":0,"stream":"event","projection":true},"data":{"count":1,"host":"host-1","u":{"a":1}}}`
 
@@ -32,6 +32,12 @@ func hugePage(t *testing.T, row string, size int) *lcqlSearchAPI {
 		rest(w, r)
 	})
 	return api
+}
+
+// denseRow is a row of about size bytes of the shape that costs most to decode:
+// about 60 times its size.
+func denseRow(size int) string {
+	return `{"data":{"list":[{"a":1}` + strings.Repeat(`,{"a":1}`, size/8-4) + `]}}`
 }
 
 // measureLCQLTool calls tool and returns its answer and the most memory the call
@@ -68,25 +74,46 @@ func TestLCQLToolsMemoryOnOneHugePage(t *testing.T) {
 		})
 	}
 
-	t.Run("20 calls at once", func(t *testing.T) {
-		api := hugePage(t, hugePageRow, 200<<20)
-		peak := testutil.PeakHeapGrowth(func() {
-			var wg sync.WaitGroup
-			for range 20 {
-				wg.Go(func() {
-					ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID)
-					res, err := tools.CallTool(ctx, "run_lcql_query_free", map[string]interface{}{"query": "-1h | * | * | *", "limit": float64(1e9)})
-					if assert.NoError(t, err) {
-						assert.False(t, res.IsError)
-					}
-				})
+	for name, c := range map[string]struct {
+		row      string
+		args     map[string]interface{}
+		wantRows int
+	}{
+		"small rows, asking for every one": {hugePageRow, map[string]interface{}{"query": "-1h | * | * | *", "limit": float64(1e9)}, 30_000},
+		"64 KiB rows":                      {denseRow(64 << 10), map[string]interface{}{"query": "-1h | * | * | *"}, 60},
+		"1 MiB rows":                       {denseRow(1 << 20), map[string]interface{}{"query": "-1h | * | * | *"}, 4},
+		"one row of the largest size":      {denseRow(8<<20 - 1024), map[string]interface{}{"query": "-1h | * | * | *"}, 1},
+	} {
+		t.Run("20 calls at once: "+name, func(t *testing.T) {
+			api := hugePage(t, c.row, 200<<20)
+			answers := make([]string, 20)
+			peak := testutil.PeakHeapGrowth(func() {
+				var wg sync.WaitGroup
+				for i := range answers {
+					wg.Go(func() {
+						ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID)
+						res, err := tools.CallTool(ctx, "run_lcql_query_free", c.args)
+						if assert.NoError(t, err) && assert.False(t, res.IsError) {
+							answers[i] = lcqlResultText(res)
+						}
+					})
+				}
+				wg.Wait()
+			})
+			t.Logf("peak heap growth %d MB", peak>>20)
+			assert.Less(t, peak, uint64(5<<29), "as many calls as an instance takes fit in its 4 GiB")
+			assert.Equal(t, int32(20), api.pageGets.Load())
+			var out struct {
+				Results []json.RawMessage `json:"results"`
+				HasMore bool              `json:"has_more"`
 			}
-			wg.Wait()
+			for _, answer := range answers {
+				require.NoError(t, json.Unmarshal([]byte(answer), &out))
+				assert.GreaterOrEqual(t, len(out.Results), c.wantRows)
+				assert.True(t, out.HasMore)
+			}
 		})
-		t.Logf("peak heap growth %d MB", peak>>20)
-		assert.Less(t, peak, uint64(5<<29), "as many calls as an instance takes fit in its 4 GiB, even asking for every row")
-		assert.Equal(t, int32(20), api.pageGets.Load())
-	})
+	}
 
 	t.Run("one huge row", func(t *testing.T) {
 		hugePage(t, `{"data":{"list":"`+strings.Repeat("0123456789abcdef", 1<<20)+`"}}`, 200<<20)

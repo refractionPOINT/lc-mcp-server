@@ -104,13 +104,64 @@ func (m *Manager) Close() error {
 	return nil
 }
 
-// EstimateTokenCount estimates token count from JSON data (roughly 4 chars per token)
-func EstimateTokenCount(data interface{}) (int, error) {
+// encodeJSON returns data as compact JSON. A json.RawMessage is returned as it
+// is, not copied: it can be several MiB.
+func encodeJSON(data interface{}) ([]byte, error) {
+	if raw, ok := data.(json.RawMessage); ok {
+		return raw, nil
+	}
 	jsonBytes, err := json.Marshal(data)
 	if err != nil {
-		return 0, fmt.Errorf("failed to marshal JSON: %w", err)
+		return nil, fmt.Errorf("failed to marshal JSON: %w", err)
+	}
+	return jsonBytes, nil
+}
+
+// EstimateTokenCount estimates token count from JSON data (roughly 4 chars per token)
+func EstimateTokenCount(data interface{}) (int, error) {
+	jsonBytes, err := encodeJSON(data)
+	if err != nil {
+		return 0, err
 	}
 	return len(jsonBytes) / 4, nil
+}
+
+// maxCarriedFieldBytes is the largest field carried from a stored result into
+// the answer that links to it, so that the answer stays small.
+const maxCarriedFieldBytes = 4 << 10
+
+// completenessFields returns the top-level fields by which a tool says that its
+// result is cut short or incomplete, and why. The answer that replaces a stored
+// result carries them: without them it reads as a complete result, and the
+// caller has to download the result to learn that it is not.
+func completenessFields(data interface{}) map[string]json.RawMessage {
+	encoded, err := encodeJSON(data)
+	if err != nil {
+		return nil
+	}
+	var fields struct {
+		HasMore         json.RawMessage `json:"has_more"`
+		Truncated       json.RawMessage `json:"truncated"`
+		TruncatedReason json.RawMessage `json:"truncated_reason"`
+		Partial         json.RawMessage `json:"partial"`
+		Note            json.RawMessage `json:"note"`
+	}
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil // not an object
+	}
+	out := map[string]json.RawMessage{}
+	for name, value := range map[string]json.RawMessage{
+		"has_more":         fields.HasMore,
+		"truncated":        fields.Truncated,
+		"truncated_reason": fields.TruncatedReason,
+		"partial":          fields.Partial,
+		"note":             fields.Note,
+	} {
+		if len(value) > 0 && len(value) <= maxCarriedFieldBytes {
+			out[name] = value
+		}
+	}
+	return out
 }
 
 // errNoLargeResultStorage is returned when a large result has nowhere to go that
@@ -128,9 +179,9 @@ type UploadResult struct {
 // uploadToTempFile saves data to a temporary file and returns the path
 func (m *Manager) uploadToTempFile(data interface{}, toolName string) (*UploadResult, error) {
 	// Convert data to compact JSON
-	jsonBytes, err := json.Marshal(data)
+	jsonBytes, err := encodeJSON(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON: %w", err)
+		return nil, err
 	}
 
 	// os.CreateTemp appends a random suffix and creates the file with O_EXCL and
@@ -174,9 +225,9 @@ func (m *Manager) UploadToGCS(ctx context.Context, data interface{}, toolName st
 	}
 
 	// Convert data to compact JSON
-	jsonBytes, err := json.Marshal(data)
+	jsonBytes, err := encodeJSON(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON: %w", err)
+		return nil, err
 	}
 	originalSize := len(jsonBytes)
 
@@ -298,13 +349,17 @@ func (m *Manager) WrapResult(ctx context.Context, data interface{}, toolName str
 		}
 
 		// Return alternate response
-		return map[string]interface{}{
+		link := map[string]interface{}{
 			"resource_link": result.URL,
 			"resource_size": result.FileSize,
 			"success":       true,
 			"reason":        "results too large, see resource_link for content",
 			"is_temp_file":  result.IsTemp,
-		}, nil
+		}
+		for name, value := range completenessFields(data) {
+			link[name] = value
+		}
+		return link, nil
 	}
 
 	slog.Info("Tool result within threshold, returning inline",

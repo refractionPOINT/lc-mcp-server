@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -93,7 +94,8 @@ type LCQLRows struct {
 // past the one that reaches a bound, so a caller that stops here should Close
 // the iterator to cancel the search. The first row is kept whatever maxBytes
 // is, up to maxLCQLPageBytes. No page takes more memory than maxLCQLPageBytes
-// of rows, one of them decoded, whatever its size.
+// of rows, one of them decoded, whatever its size, and large rows are decoded
+// one at a time across all calls (see largeLCQLRowBytes).
 func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
 	rows := NewBoundedRows(maxBytes, limit.Rows)
 	var out LCQLRows
@@ -140,10 +142,24 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 	return out, nil
 }
 
+// largeLCQLRowBytes is the size from which rows are decoded one at a time. A row
+// can take 60 times its size once decoded: 15 MiB for one of this size, and
+// 500 MiB for one of maxLCQLPageBytes.
+const largeLCQLRowBytes = 256 << 10
+
+// largeLCQLRow is held while a large row is decoded, so that the whole process
+// decodes one at a time. Twenty of them at once took more memory than an
+// instance has. Rows this large are rare, and the largest take about a second.
+var largeLCQLRow sync.Mutex
+
 // addLCQLRow adds one row as the Search API sent it. The row is decoded and
 // encoded again so that the answer has one form (sorted keys, no HTML
 // escaping) whatever form the Search API used.
 func addLCQLRow(rows *BoundedRows, raw json.RawMessage) (bool, error) {
+	if len(raw) >= largeLCQLRowBytes {
+		largeLCQLRow.Lock()
+		defer largeLCQLRow.Unlock()
+	}
 	var row lc.Dict
 	if err := json.Unmarshal(raw, &row); err != nil {
 		return false, fmt.Errorf("failed to decode result row: %w", err)
