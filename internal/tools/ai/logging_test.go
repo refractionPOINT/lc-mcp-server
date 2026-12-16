@@ -151,7 +151,7 @@ func TestStartAISessionLogOmitsDefinitionName(t *testing.T) {
 		"prompt":          "prompt-secret-text",
 	})
 	require.NoError(t, err)
-	require.True(t, result.IsError, "start_ai_session refuses every call")
+	require.True(t, result.IsError, "handler should fail without an SDK cache")
 
 	out := logs.String()
 	assert.NotContains(t, out, "-secret-", "the definition name and prompt must not be logged")
@@ -160,5 +160,5 @@ func TestStartAISessionLogOmitsDefinitionName(t *testing.T) {
 	assert.Equal(t, "test-oid", entry["oid"])
 	assert.Equal(t, "req-123", entry["request_id"])
 	assert.EqualValues(t, len(definitionName), entry["definition_name_len"])
-	assert.Equal(t, true, entry["refused"])
+	assert.NotContains(t, entry, "refused", "start_ai_session starts agents again")
 }
