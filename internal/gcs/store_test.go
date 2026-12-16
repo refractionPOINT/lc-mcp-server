@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/googleapi"
@@ -435,12 +436,9 @@ func TestWrapMCPResult_UploadFailureReturnsOriginalInline(t *testing.T) {
 	ctx := WithGCSManager(ctxFor("oid-a", "k"), mgr)
 
 	text, _ := json.Marshal(largeData())
-	mcp := map[string]interface{}{
-		"isError": false,
-		"content": []interface{}{map[string]interface{}{"type": "text", "text": string(text)}},
-	}
-	result := WrapMCPResult(ctx, mcp, "tool")
-	assert.Equal(t, mcp, result, "the caller's own result is returned unchanged")
+	res := mcp.NewToolResultText(string(text))
+	result := WrapMCPResult(ctx, res, "tool")
+	assert.Same(t, res, result, "the caller's own result is returned unchanged")
 }
 
 func TestWrapMCPResult_Success(t *testing.T) {
@@ -449,11 +447,8 @@ func TestWrapMCPResult_Success(t *testing.T) {
 	ctx := WithGCSManager(ctxFor("oid-a", "k"), mgr)
 
 	text, _ := json.Marshal(largeData())
-	mcp := map[string]interface{}{
-		"isError": false,
-		"content": []interface{}{map[string]interface{}{"type": "text", "text": string(text)}},
-	}
-	result := WrapMCPResult(ctx, mcp, "tool").(map[string]interface{})
+	res := mcp.NewToolResultText(string(text))
+	result := WrapMCPResult(ctx, res, "tool").(map[string]interface{})
 	item := result["content"].([]interface{})[0].(map[string]interface{})
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &body))
@@ -467,11 +462,8 @@ func TestWrapMCPResult_NoAuthContextReturnsInline(t *testing.T) {
 	ctx := WithGCSManager(context.Background(), mgr)
 
 	text, _ := json.Marshal(largeData())
-	mcp := map[string]interface{}{
-		"isError": false,
-		"content": []interface{}{map[string]interface{}{"type": "text", "text": string(text)}},
-	}
-	assert.Equal(t, mcp, WrapMCPResult(ctx, mcp, "tool"))
+	res := mcp.NewToolResultText(string(text))
+	assert.Same(t, res, WrapMCPResult(ctx, res, "tool"))
 	assert.Zero(t, store.createCalls)
 }
 

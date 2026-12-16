@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -42,7 +43,9 @@ type lcqlSearchAPI struct {
 	partial map[int]map[string]any
 	// validateError, when set, is the error the validate call answers with.
 	validateError string
-	// validated records the query each validate call was sent.
+	// validated records the query each validate call was sent. mu guards it:
+	// calls may run at once.
+	mu        sync.Mutex
 	validated []string
 	pageGets  atomic.Int32
 	cancels   atomic.Int32
@@ -60,7 +63,9 @@ func (s *lcqlSearchAPI) handler(t *testing.T) http.HandlerFunc {
 				Query string `json:"query"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			s.mu.Lock()
 			s.validated = append(s.validated, body.Query)
+			s.mu.Unlock()
 			if s.validateError != "" {
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": s.validateError})
 				return

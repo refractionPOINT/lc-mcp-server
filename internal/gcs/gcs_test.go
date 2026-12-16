@@ -1,16 +1,23 @@
 package gcs
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -411,14 +418,11 @@ func TestWrapMCPResult_DisabledReturnsRemoteCallersResultInline(t *testing.T) {
 	require.NoError(t, err)
 
 	text, _ := json.Marshal(largeData())
-	mcp := map[string]interface{}{
-		"isError": false,
-		"content": []interface{}{map[string]interface{}{"type": "text", "text": string(text)}},
-	}
+	res := mcp.NewToolResultText(string(text))
 
 	t.Run("remote tenant: the original result, nothing written", func(t *testing.T) {
 		ctx := WithGCSManager(ctxFor("oid-a", "key-a"), mgr)
-		assert.Equal(t, mcp, WrapMCPResult(ctx, mcp, "get_payload"))
+		assert.Same(t, res, WrapMCPResult(ctx, res, "get_payload"))
 		entries, err := os.ReadDir(tmp)
 		require.NoError(t, err)
 		assert.Empty(t, entries)
@@ -426,7 +430,7 @@ func TestWrapMCPResult_DisabledReturnsRemoteCallersResultInline(t *testing.T) {
 
 	t.Run("local stdio user: a temp file they can read", func(t *testing.T) {
 		ctx := WithGCSManager(auth.WithLocalFilesystemAccess(ctxFor("oid-a", "key-a")), mgr)
-		result := WrapMCPResult(ctx, mcp, "get_payload").(map[string]interface{})
+		result := WrapMCPResult(ctx, res, "get_payload").(map[string]interface{})
 		item := result["content"].([]interface{})[0].(map[string]interface{})
 		var body map[string]interface{}
 		require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &body))
@@ -492,115 +496,105 @@ func TestMaybeWrapResult(t *testing.T) {
 }
 
 func TestWrapMCPResult(t *testing.T) {
-	ctx := context.Background()
-	cfg := &Config{
-		TokenThreshold: 1000,
-		Enabled:        false,
+	mgr := newTestManager(t, newFakeStore())
+	mgr.config.TokenThreshold = 1000
+	ctx := WithGCSManager(ctxFor("oid-a", "k"), mgr)
+	long := strings.Repeat("a", 5000)
+
+	errorResult := mcp.NewToolResultError(`{"a":"` + long + `"}`)
+	for name, result := range map[string]*mcp.CallToolResult{
+		"an error":         errorResult,
+		"not JSON":         mcp.NewToolResultText("plain text, " + long),
+		"no content":       {},
+		"not text":         mcp.NewToolResultImage("", "", ""),
+		"small":            mcp.NewToolResultText(`{"id":9007199254740993,"html":"<b>"}`),
+		"a nil result":     nil,
+		"just under limit": mcp.NewToolResultText(`{"a":"` + long[:3900] + `"}`),
+	} {
+		t.Run(name+" comes back as it is", func(t *testing.T) {
+			assert.Same(t, result, WrapMCPResult(ctx, result, "test_tool"))
+		})
 	}
-	mgr, _ := NewManager(ctx, cfg)
-	ctxWithMgr := WithGCSManager(ctx, mgr)
 
-	t.Run("returns non-MCP result as-is", func(t *testing.T) {
-		data := "simple string"
+	t.Run("a large result without a manager comes back as it is", func(t *testing.T) {
+		result := mcp.NewToolResultText(`{"a":"` + long + `"}`)
+		assert.Same(t, result, WrapMCPResult(context.Background(), result, "test_tool"))
+	})
+}
 
-		result := WrapMCPResult(ctxWithMgr, data, "test_tool")
+// wrapText wraps a result of text with a store, and returns the answer that
+// replaces it and what was stored.
+func wrapText(t *testing.T, text string) (map[string]any, string) {
+	t.Helper()
+	store := newFakeStore()
+	ctx := WithGCSManager(ctxFor("oid-a", "k"), newTestManager(t, store))
+	wrapped, ok := WrapMCPResult(ctx, mcp.NewToolResultText(text), "tool").(map[string]interface{})
+	require.True(t, ok, "the result is replaced")
+	item := wrapped["content"].([]interface{})[0].(map[string]interface{})
+	assert.Equal(t, "text", item["type"])
+	var answer map[string]any
+	require.NoError(t, json.Unmarshal([]byte(item["text"].(string)), &answer))
 
-		assert.Equal(t, data, result)
+	require.Len(t, store.creates, 1)
+	zr, err := gzip.NewReader(bytes.NewReader(store.objects[store.creates[0]].data))
+	require.NoError(t, err)
+	stored, err := io.ReadAll(zr)
+	require.NoError(t, err)
+	return answer, string(stored)
+}
+
+func TestWrapMCPResultAnswerForAStoredResult(t *testing.T) {
+	rows := `"results":[{"id":9007199254740993,"html":"<b>a & b</b>","has_more":"not this one"}]`
+
+	t.Run("a cut result says so, and why, next to the link", func(t *testing.T) {
+		text := `{"has_more":true,"note":"Only the first 1 rows are returned.","partial":{"reasons":["x"],"batch_fetch_errors":2},` + rows + `,"truncated_reason":"max_result_bytes"}`
+		answer, stored := wrapText(t, text)
+		assert.Equal(t, true, answer["has_more"])
+		assert.Equal(t, "max_result_bytes", answer["truncated_reason"])
+		assert.Equal(t, "Only the first 1 rows are returned.", answer["note"])
+		assert.Equal(t, map[string]any{"reasons": []any{"x"}, "batch_fetch_errors": float64(2)}, answer["partial"])
+		assert.Contains(t, answer["resource_link"], "generation=")
+		assert.NotContains(t, answer, "results")
+		assert.Equal(t, text, stored, "the caller downloads the result as the tool gave it")
 	})
 
-	t.Run("returns error result as-is", func(t *testing.T) {
-		errorResult := map[string]interface{}{
-			"isError": true,
-			"content": []interface{}{
-				map[string]interface{}{
-					"type": "text",
-					"text": "Error occurred",
-				},
-			},
+	t.Run("a result that says nothing about it gets no such field", func(t *testing.T) {
+		answer, _ := wrapText(t, `{`+rows+`}`)
+		for _, name := range []string{"has_more", "truncated", "truncated_reason", "partial", "note"} {
+			assert.NotContains(t, answer, name)
 		}
-
-		result := WrapMCPResult(ctxWithMgr, errorResult, "test_tool")
-
-		assert.Equal(t, errorResult, result)
 	})
 
-	t.Run("processes MCP success result with JSON content", func(t *testing.T) {
-		jsonData := map[string]interface{}{
-			"sensor_id": "abc-123",
-			"hostname":  "server1",
-		}
-		jsonText, _ := json.Marshal(jsonData)
-
-		mcpResult := map[string]interface{}{
-			"isError": false,
-			"content": []interface{}{
-				map[string]interface{}{
-					"type": "text",
-					"text": string(jsonText),
-				},
-			},
-		}
-
-		result := WrapMCPResult(ctxWithMgr, mcpResult, "test_tool")
-
-		// Since data is small, should return inline (just reformatted)
-		resultMap, ok := result.(map[string]interface{})
-		assert.True(t, ok)
-		assert.Contains(t, resultMap, "content")
+	t.Run("a field too large for a small answer is left in the file", func(t *testing.T) {
+		answer, _ := wrapText(t, `{"truncated":true,"note":"`+strings.Repeat("a", 5000)+`"}`)
+		assert.Equal(t, true, answer["truncated"])
+		assert.NotContains(t, answer, "note")
 	})
 
-	t.Run("handles non-JSON text content", func(t *testing.T) {
-		mcpResult := map[string]interface{}{
-			"isError": false,
-			"content": []interface{}{
-				map[string]interface{}{
-					"type": "text",
-					"text": "plain text, not JSON",
-				},
-			},
-		}
-
-		result := WrapMCPResult(ctxWithMgr, mcpResult, "test_tool")
-
-		// Should return as-is since text is not JSON
-		assert.Equal(t, mcpResult, result)
+	t.Run("a list", func(t *testing.T) {
+		answer, stored := wrapText(t, `[{`+rows+`}]`)
+		assert.Contains(t, answer, "resource_link")
+		assert.Equal(t, `[{`+rows+`}]`, stored)
 	})
+}
 
-	t.Run("handles empty content array", func(t *testing.T) {
-		mcpResult := map[string]interface{}{
-			"isError": false,
-			"content": []interface{}{},
+// Decoding the text takes up to 60 times its size, so 20 results of the largest
+// size a paged tool returns took more memory than an instance has.
+func TestWrapMCPResultMemory(t *testing.T) {
+	text := `{"has_more":true,"results":[{"a":1}` + strings.Repeat(`,{"a":1}`, (4<<20)/8) + `]}`
+	ctx := WithGCSManager(ctxFor("oid-a", "k"), newTestManager(t, newFakeStore()))
+	peak := testutil.PeakHeapGrowth(func() {
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				_, ok := WrapMCPResult(ctx, mcp.NewToolResultText(text), "tool").(map[string]interface{})
+				assert.True(t, ok)
+			})
 		}
-
-		result := WrapMCPResult(ctxWithMgr, mcpResult, "test_tool")
-
-		assert.Equal(t, mcpResult, result)
+		wg.Wait()
 	})
-
-	t.Run("processes without GCS manager in context", func(t *testing.T) {
-		jsonData := map[string]interface{}{
-			"test": "data",
-		}
-		jsonText, _ := json.Marshal(jsonData)
-
-		mcpResult := map[string]interface{}{
-			"isError": false,
-			"content": []interface{}{
-				map[string]interface{}{
-					"type": "text",
-					"text": string(jsonText),
-				},
-			},
-		}
-
-		// Use context WITHOUT GCS manager
-		result := WrapMCPResult(ctx, mcpResult, "test_tool")
-
-		// Should still process and return formatted result
-		resultMap, ok := result.(map[string]interface{})
-		assert.True(t, ok)
-		assert.Contains(t, resultMap, "content")
-	})
+	t.Logf("peak heap growth %d MB", peak>>20)
+	assert.Less(t, peak, uint64(512<<20))
 }
 
 // Benchmark token estimation

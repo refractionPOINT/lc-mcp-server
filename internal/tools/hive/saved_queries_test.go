@@ -8,8 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -173,6 +175,33 @@ func TestRunSavedQueryHonoursLimit(t *testing.T) {
 		assert.Contains(t, resultText(res), "limit must be greater than 0")
 		assert.Empty(t, fakeAPI.Requests())
 	})
+}
+
+// One page of results can be any size; see TestLCQLToolsMemoryOnOneHugePage.
+func TestRunSavedQueryMemoryOnOneHugePage(t *testing.T) {
+	api := &savedQueryAPI{}
+	rest := api.handler(t)
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/search/q-1" {
+			testutil.WriteHugeSearchPage(w, `{"mtd":{"id":""},"data":{"count":1,"host":"host-1","u":{"a":1}}}`, 200<<20)
+			return
+		}
+		rest(w, r)
+	})
+	ctx := fakeAPI.Context(t, auth.AuthModeUIDOAuth, orgA)
+	var res *mcp.CallToolResult
+	var err error
+	peak := testutil.PeakHeapGrowth(func() {
+		res, err = tools.CallTool(ctx, "run_saved_query", map[string]interface{}{"query_name": "my-query", "limit": float64(1e9)})
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(res))
+	t.Logf("peak heap growth %d MB", peak>>20)
+	assert.Less(t, peak, uint64(512<<20))
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resultText(res)), &out))
+	assert.Equal(t, tools.TruncatedMaxResultBytes, out["truncated_reason"])
+	assert.Equal(t, int32(1), api.cancels.Load())
 }
 
 // TestRunSavedQueryReportsPartialResults checks that a search the Search API

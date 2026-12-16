@@ -3,58 +3,55 @@ package gcs
 import (
 	"context"
 	"encoding/json"
+	"slices"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// WrapMCPResult attempts to wrap large MCP tool results with GCS
-// If the result is too large, it uploads to GCS and returns a reference
-// This function handles the MCP CallToolResult structure automatically
+// WrapMCPResult stores a tool result too large to send inline and returns a
+// small answer that links to it, as a map. Any other result comes back as it
+// is: errors, text that is not JSON, results under the threshold, and large
+// ones there is nowhere to store.
+//
+// The answer's text can be several MiB, and decoding it can take 60 times that,
+// so it is only ever handled as text.
 func WrapMCPResult(ctx context.Context, result interface{}, toolName string) interface{} {
-	// Marshal the result to JSON to inspect its structure
-	resultJSON, err := json.Marshal(result)
+	res, ok := result.(*mcp.CallToolResult)
+	if !ok || res == nil || res.IsError || len(res.Content) == 0 {
+		return result
+	}
+	content, ok := res.Content[0].(mcp.TextContent)
+	if !ok || GetGCSManager(ctx) == nil {
+		return result
+	}
+	data := json.RawMessage(content.Text)
+	if !json.Valid(data) {
+		return result
+	}
+	wrapped, err := MaybeWrapResult(ctx, data, toolName)
 	if err != nil {
-		// Can't marshal - return as-is
 		return result
 	}
+	link, ok := wrapped.(map[string]interface{})
+	if !ok {
+		return result // under the threshold: data itself
+	}
 
-	// Parse as map to extract text content
+	text, err := json.Marshal(link)
+	if err != nil {
+		return result
+	}
+	content.Text = string(text)
+	out := *res
+	out.Content = slices.Clone(res.Content)
+	out.Content[0] = content
+	encoded, err := json.Marshal(&out)
+	if err != nil {
+		return result
+	}
 	var resultMap map[string]interface{}
-	if err := json.Unmarshal(resultJSON, &resultMap); err != nil {
+	if err := json.Unmarshal(encoded, &resultMap); err != nil {
 		return result
 	}
-
-	// Check if this is an error result
-	if isError, ok := resultMap["isError"].(bool); ok && isError {
-		return result
-	}
-
-	// Try to extract text from content
-	if contentList, ok := resultMap["content"].([]interface{}); ok && len(contentList) > 0 {
-		if contentItem, ok := contentList[0].(map[string]interface{}); ok {
-			if text, ok := contentItem["text"].(string); ok {
-				// Parse the JSON text
-				var data interface{}
-				if err := json.Unmarshal([]byte(text), &data); err != nil {
-					// Not JSON or can't parse - return as-is
-					return result
-				}
-
-				// Try to wrap with GCS
-				wrappedData, err := MaybeWrapResult(ctx, data, toolName)
-				if err != nil {
-					// If wrapping fails, return original
-					return result
-				}
-
-				// Re-encode and update the content with compact JSON
-				wrappedJSON, _ := json.Marshal(wrappedData)
-				contentItem["text"] = string(wrappedJSON)
-
-				// Return the modified result
-				return resultMap
-			}
-		}
-	}
-
-	// If we can't process it, return as-is
-	return result
+	return resultMap
 }
