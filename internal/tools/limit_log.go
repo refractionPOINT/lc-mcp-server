@@ -174,9 +174,10 @@ func (inv *invocation) limitInError(text string) (met *metLimit, outcome string)
 	return nil, ""
 }
 
-// hasArg is whether the caller wrote text in an argument, at any depth.
+// hasArg is whether the caller wrote text in an argument, at any depth. Tools change
+// the case of some arguments before they quote them.
 func (inv *invocation) hasArg(text string) bool {
-	return inv != nil && strings.Contains(fmt.Sprint(inv.args), text)
+	return inv != nil && strings.Contains(strings.ToLower(fmt.Sprint(inv.args)), strings.ToLower(text))
 }
 
 // tooLargeNote tells the caller what an answer refused for its size means.

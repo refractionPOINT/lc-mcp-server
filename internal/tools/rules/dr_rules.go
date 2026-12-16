@@ -495,6 +495,7 @@ func RegisterGetDetectionRules() {
 			}
 			if len(failures) > 0 {
 				result["unavailable_namespaces"] = failures
+				tools.SetPartsMissing(result, fmt.Sprintf("the rules of %d of the %d namespaces", len(failures), len(namespaces)), "unavailable_namespaces")
 			}
 			return tools.SuccessResult(result), nil
 		},

@@ -149,6 +149,7 @@ func RegisterGetEventSchemasBatch() {
 
 			if len(errors) > 0 {
 				response["errors"] = errors
+				tools.SetPartsMissing(response, fmt.Sprintf("%d of the %d schemas", len(errors), len(errors)+len(schemas)), "errors")
 			}
 
 			return tools.SuccessResult(response), nil

@@ -14,6 +14,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/gcs"
 	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/api"
@@ -157,6 +158,8 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		"no room for an event":             {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(`{"event":"`+secret+strings.Repeat("e", 1<<20)+`"}`, 0), noRoom: true, outcome: "partial", limit: "memory"},
 		"a limit made up by the caller":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": largebody.TooLargeError{Limit: largebody.MaxBytes}.Error(), "parameters": map[string]interface{}{}}, api: page("event", record, 0), fails: true},
 		"a name that says busy":            {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": largebody.ErrBusy.Error(), "parameters": map[string]interface{}{}}, api: page("event", record, 0), fails: true},
+		"a limit in another case":          {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": strings.ToUpper(madeUp)}, api: export(0), fails: true},
+		"busy in another case":             {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": strings.ToUpper(largebody.ErrBusy.Error())}, api: export(0), fails: true},
 		"a parameter that says busy":       {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": map[string]interface{}{largebody.ErrBusy.Error(): "x"}}, api: page("event", record, 0), fails: true},
 		"a limit quoted by the API":        {tool: "get_event_by_atom", args: atom, api: quoted, outcome: "refused", limit: "response_bytes", max: 0},
 		"the caller's own limit of events": {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid, "limit": float64(2)}), api: compressed(record, 1<<20)},
@@ -235,6 +238,67 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 				assert.Positive(t, rows)
 				assert.InDelta(t, c.max, size, 4096, "filled up to the limit")
 			}
+		})
+	}
+}
+
+// The answer that links to a stored result says that a part of it is missing.
+func TestLinkToAStoredResultSaysWhatIsMissing(t *testing.T) {
+	const huge = 20 << 20
+	long := strings.Repeat("x", 8_000)
+	rules := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("namespace") == "managed" {
+			testutil.WriteHugeRecordPage(w, "rule", testutil.SmallRecord, huge)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"rule":{"name":"%s"}}`, long)
+	}
+	schemas := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/A") {
+			testutil.WriteHugeRecordPage(w, "schema", testutil.SmallRecord, huge)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"schema":{"elements":["%s"]}}`, long)
+	}
+	for name, c := range map[string]struct {
+		tool string
+		args map[string]interface{}
+		api  http.HandlerFunc
+		note string // "" when nothing is missing
+	}{
+		"rules":   {"get_detection_rules", map[string]interface{}{}, rules, `This result is incomplete: it lacks the rules of 1 of the 3 namespaces. Its "unavailable_namespaces" field says which and why.`},
+		"schemas": {"get_event_schemas_batch", map[string]interface{}{"event_names": []interface{}{"A", "B", "C"}}, schemas, `This result is incomplete: it lacks 1 of the 3 schemas. Its "errors" field says which and why.`},
+		"all rules": {"get_detection_rules", map[string]interface{}{}, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"rule":{"name":"%s"}}`, long)
+		}, ""},
+		"all schemas": {"get_event_schemas_batch", map[string]interface{}{"event_names": []interface{}{"B", "C"}}, schemas, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir()) // where the result is stored
+			fakeAPI.Handle(t, c.api)
+			ctx := auth.WithLocalFilesystemAccess(fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID))
+			manager, err := gcs.NewManager(ctx, &gcs.Config{TokenThreshold: 1_000})
+			require.NoError(t, err)
+			ctx = gcs.WithGCSManager(ctx, manager)
+			res, err := tools.CallTool(ctx, c.tool, c.args)
+			require.NoError(t, err)
+
+			encoded, err := json.Marshal(gcs.WrapMCPResult(ctx, res, c.tool))
+			require.NoError(t, err)
+			var out struct {
+				Content []struct{ Text string }
+			}
+			require.NoError(t, json.Unmarshal(encoded, &out))
+			var link map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out.Content[0].Text), &link))
+			require.Contains(t, link, "resource_link")
+			if c.note == "" {
+				assert.NotContains(t, link, "truncated")
+				assert.NotContains(t, link, "note")
+				return
+			}
+			assert.Equal(t, true, link["truncated"])
+			assert.Equal(t, c.note, link["note"])
 		})
 	}
 }

@@ -183,6 +183,14 @@ func TruncationNote(reason string, rows int, narrow string) string {
 	return ""
 }
 
+// SetPartsMissing adds "truncated" and a note to a tool result that lacks parts which
+// failed. The link to a stored result carries both, but not the list of those parts:
+// field is the name of that list, and parts says in a few words what is missing.
+func SetPartsMissing(out map[string]interface{}, parts, field string) {
+	out["truncated"] = true
+	out["note"] = fmt.Sprintf("This result is incomplete: it lacks %s. Its %q field says which and why.", parts, field)
+}
+
 // SetTruncation adds "has_more", "truncated_reason" and "note" to a tool
 // result cut for reason. It does nothing when reason is "".
 func SetTruncation(out map[string]interface{}, reason string, rows int, narrow string) {
