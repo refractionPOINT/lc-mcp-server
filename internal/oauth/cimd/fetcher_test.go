@@ -334,6 +334,48 @@ func TestResolve_SlowBodyTimesOut(t *testing.T) {
 	assert.Equal(t, KindFetch, kindOf(t, err))
 }
 
+// roundTripperFunc is a transport that answers without a connection.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// readerFunc is a body.
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// A body that ends without an error, but only once the time is up, is a fetch that
+// failed and not an invalid document. TestResolve_SlowBodyTimesOut gets one now
+// and then: its server ends the answer when it is told of the closed connection,
+// and sometimes the client still reads that end.
+func TestResolve_BodyThatEndsAtTheTimeoutIsNotInvalid(t *testing.T) {
+	env := newTestEnv(t, okDoc)
+	id := env.url("/client.json")
+	_, err := env.fetcher.Resolve(context.Background(), id)
+	require.NoError(t, err)
+	require.True(t, env.hasKnown(id))
+	env.mr.Del(DocPrefix + cacheKey(id)) // expired
+
+	env.fetcher.client = clientWithTransport(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		start := strings.NewReader(`{"client_id":`)
+		end := readerFunc(func([]byte) (int, error) {
+			<-r.Context().Done()
+			return 0, io.EOF
+		})
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": {"application/json"}},
+			ContentLength: -1,
+			Body:          io.NopCloser(io.MultiReader(start, end)),
+			Request:       r,
+		}, nil
+	}))
+	env.fetcher.client.Timeout = 50 * time.Millisecond
+	_, err = env.fetcher.Resolve(context.Background(), id)
+	assert.Equal(t, KindFetch, kindOf(t, err))
+	assert.True(t, env.hasKnown(id), "a fetch that failed says nothing about the document")
+}
+
 func TestResolve_RejectsBadClientIDsWithoutFetching(t *testing.T) {
 	env := newTestEnv(t, okDoc)
 	// A production-policy fetcher (no relaxed URL rules) pointed at the test store.
