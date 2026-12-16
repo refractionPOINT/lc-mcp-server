@@ -113,7 +113,7 @@ func TestHistoricEventsResultSizeCap(t *testing.T) {
 		assert.Equal(t, int32(tools.MaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
 	})
 
-	t.Run("the default limit behaves as before", func(t *testing.T) {
+	t.Run("the default limit says that there may be more", func(t *testing.T) {
 		api := &eventsAPI{pages: 30, perPage: 50}
 		fakeAPI.Handle(t, api.handler(t))
 
@@ -121,9 +121,43 @@ func TestHistoricEventsResultSizeCap(t *testing.T) {
 
 		assert.Equal(t, float64(1000), out["count"])
 		assert.Equal(t, "e-1-0", out["events"].([]any)[0].(map[string]any)["routing"].(map[string]any)["event_id"])
-		assert.NotContains(t, out, "has_more")
-		assert.NotContains(t, out, "truncated_reason")
+		assert.Equal(t, true, out["has_more"])
+		assert.Equal(t, tools.TruncatedDefaultRowLimit, out["truncated_reason"])
+		assert.Contains(t, out["note"], "Only the first 1000 rows are returned because no limit was given; there may be more.")
 		assert.NotContains(t, out, "truncated")
+	})
+
+	t.Run("the caller's own limit says that there may be more", func(t *testing.T) {
+		for name, limit := range map[string]float64{"inside a page": 70, "at the end of a page": 100} {
+			t.Run(name, func(t *testing.T) {
+				api := &eventsAPI{pages: 30, perPage: 50}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callHistoricEvents(t, map[string]interface{}{"limit": limit})
+
+				assert.Equal(t, limit, out["count"])
+				assert.Equal(t, true, out["has_more"])
+				assert.Equal(t, tools.StoppedAtLimit, out["truncated_reason"])
+				assert.Contains(t, out["note"], "because that is the limit asked for; there may be more.")
+				assert.NotContains(t, out, "truncated")
+			})
+		}
+	})
+
+	t.Run("every event there is says nothing of more", func(t *testing.T) {
+		for name, args := range map[string]map[string]interface{}{"by default": {}, "at the limit": {"limit": float64(100)}} {
+			t.Run(name, func(t *testing.T) {
+				api := &eventsAPI{pages: 2, perPage: 50}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callHistoricEvents(t, args)
+
+				assert.Equal(t, float64(100), out["count"])
+				for _, k := range []string{"has_more", "truncated_reason", "note", "truncated"} {
+					assert.NotContains(t, out, k)
+				}
+			})
+		}
 	})
 
 	t.Run("a limit that is not positive is the default one", func(t *testing.T) {

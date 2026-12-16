@@ -3,7 +3,14 @@ package tools
 import (
 	"context"
 	"log/slog"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 // The limits a "Tool answer limited" log line can name.
@@ -14,14 +21,57 @@ const (
 	limitDefaultRows   = "default_rows"      // the rows returned when the caller gives no limit
 	limitResponseBytes = "response_bytes"    // an API answer read whole
 	limitDownloadBytes = "download_bytes"    // MaxInlineDownloadBytes
+	limitExportBytes   = "export_bytes"      // a CSV export; 0 when the caller chose the size
+	limitMemory        = "memory"            // no room in time to decode a large answer
 )
 
-type invokedToolKey struct{}
+// limitValues are the values this server sets for each limit. Only these are
+// logged: any other number came from the caller or from the API.
+var limitValues = map[string][]int64{
+	limitResultBytes:   {MaxResultBytes},
+	limitPageBytes:     {maxPageBytes},
+	limitSensorsBytes:  {MaxSensorsBytes},
+	limitDefaultRows:   {DefaultRowLimit},
+	limitResponseBytes: largebody.Limits,
+	limitDownloadBytes: {MaxInlineDownloadBytes},
+	limitExportBytes:   {DefaultExportBytes, MaxExportBytes},
+}
 
-// withInvokedTool records which tool ctx serves. In an indirect dispatch the
-// target's name replaces the dispatcher's.
-func withInvokedTool(ctx context.Context, name string) context.Context {
-	return context.WithValue(ctx, invokedToolKey{}, name)
+// What became of an answer that a log line is about.
+const (
+	outcomeCut     = "cut"     // returned in part
+	outcomeRefused = "refused" // not returned, for its size
+	outcomeBusy    = "busy"    // not returned, for want of room in time
+	outcomePartial = "partial" // returned without one or more parts that were refused
+)
+
+// invocation is one run of a tool.
+type invocation struct {
+	tool string
+	// caller is the run that this one is an indirect dispatch of, or nil.
+	caller *invocation
+	// logged is true once the answer has its log line.
+	logged atomic.Bool
+	// part is the first limit met by a part of the answer.
+	part atomic.Pointer[metLimit]
+}
+
+type metLimit struct {
+	name  string
+	value int64
+}
+
+type invocationKey struct{}
+
+// withInvocation records which tool ctx serves.
+func withInvocation(ctx context.Context, tool string) (context.Context, *invocation) {
+	inv := &invocation{tool: tool, caller: invocationFrom(ctx)}
+	return context.WithValue(ctx, invocationKey{}, inv), inv
+}
+
+func invocationFrom(ctx context.Context) *invocation {
+	inv, _ := ctx.Value(invocationKey{}).(*invocation)
+	return inv
 }
 
 // logCut writes the one line by which answers cut short are counted. max is the
@@ -29,7 +79,7 @@ func withInvokedTool(ctx context.Context, name string) context.Context {
 // whole answer is not known: reading stops at the limit. Nothing of the request or
 // of the answer may be added here: they are the customer's.
 func logCut(ctx context.Context, limit string, max int64, rows, bytes int) {
-	logLimited(ctx, "cut", limit, max, rows, bytes)
+	logLimited(ctx, outcomeCut, metLimit{limit, max}, rows, bytes)
 }
 
 // LogDefaultRowLimit is logCut for rows cut at the number returned when the caller
@@ -40,21 +90,116 @@ func LogDefaultRowLimit(ctx context.Context, rows *BoundedRows) {
 
 // logRefused is logCut for an answer of which nothing is returned.
 func logRefused(ctx context.Context, limit string, max int64) {
-	logLimited(ctx, "refused", limit, max, 0, 0)
+	logLimited(ctx, outcomeRefused, metLimit{limit, max}, 0, 0)
 }
 
-func logLimited(ctx context.Context, outcome, limit string, max int64, rows, bytes int) {
-	tool, _ := ctx.Value(invokedToolKey{}).(string)
-	slog.InfoContext(ctx, "Tool answer limited", "tool", tool, "outcome", outcome,
-		"limit", limit, "limit_value", max, "returned_rows", rows, "returned_bytes", bytes)
-}
-
-// responseLimit is the limit, in bytes, that an error matched by tooLargeText
-// names.
-func responseLimit(match []string) int64 {
-	n, _ := strconv.ParseInt(match[1], 10, 64) // only digits match
-	if match[2] == "MiB" {
-		n <<= 20
+// logLimited writes one line for each answer, whatever the number of limits it met.
+func logLimited(ctx context.Context, outcome string, met metLimit, rows, bytes int) {
+	tool := ""
+	if inv := invocationFrom(ctx); inv != nil {
+		if inv.logged.Swap(true) {
+			return
+		}
+		// What an indirect dispatch returns is its caller's answer too.
+		for c := inv.caller; c != nil; c = c.caller {
+			c.logged.Store(true)
+		}
+		tool = inv.tool
 	}
-	return n
+	if !slices.Contains(limitValues[met.name], met.value) {
+		met.value = 0
+	}
+	slog.InfoContext(ctx, "Tool answer limited", "tool", tool, "outcome", outcome,
+		"limit", met.name, "limit_value", met.value, "returned_rows", rows, "returned_bytes", bytes)
+}
+
+// LogExportCut is logCut for a CSV export cut at maxBytes, with rows rows in bytes
+// bytes left. LogExportRefused is logRefused for one.
+func LogExportCut(ctx context.Context, maxBytes, rows, bytes int) {
+	logCut(ctx, limitExportBytes, int64(maxBytes), rows, bytes)
+}
+
+func LogExportRefused(ctx context.Context, maxBytes int) {
+	logRefused(ctx, limitExportBytes, int64(maxBytes))
+}
+
+// NotePartError is for a tool that goes on without a part of its answer that failed
+// with err. When the part was refused for its size, or for want of room, the answer
+// is counted as partial, and NotePartError returns true: err then says why, and has
+// to be in the answer.
+func NotePartError(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	met, _ := limitInError(err.Error())
+	if met == nil {
+		return false
+	}
+	if inv := invocationFrom(ctx); inv != nil {
+		inv.part.CompareAndSwap(nil, met)
+	}
+	return true
+}
+
+// tooLargeText is in the error of every API answer refused for its size: the SDK's
+// lc.ResponseTooLargeError, and largebody.TooLargeError from this server's own
+// clients.
+var tooLargeText = regexp.MustCompile(`the response is larger than the limit of (\d+) (MiB|bytes)`)
+
+// limitInError is the limit that an error is about, with what it did to the answer,
+// or nil when it is about something else. It goes by the text, because each tool puts
+// errors into its result in its own way.
+func limitInError(text string) (met *metLimit, outcome string) {
+	if m := tooLargeText.FindStringSubmatch(text); m != nil {
+		n, _ := strconv.ParseInt(m[1], 10, 64) // only digits match
+		if m[2] == "MiB" {
+			n <<= 20
+		}
+		return &metLimit{limitResponseBytes, n}, outcomeRefused
+	}
+	if strings.Contains(text, largebody.ErrBusy.Error()) {
+		return &metLimit{name: limitMemory}, outcomeBusy
+	}
+	return nil, ""
+}
+
+// tooLargeNote tells the caller what an answer refused for its size means.
+const tooLargeNote = "The request was carried out, but its answer is too large to return. " +
+	"To get an answer, ask for less: narrow the filters, the time range or the page size."
+
+// explainLimits adds tooLargeNote to an error result that needs it, and logs an
+// answer that was refused or is partial. It is done here because any tool can meet
+// such an answer.
+func (inv *invocation) explainLimits(ctx context.Context, result *mcp.CallToolResult) {
+	if result == nil {
+		return
+	}
+	if !result.IsError {
+		if met := inv.part.Load(); met != nil {
+			size := 0
+			for _, c := range result.Content {
+				if text, ok := c.(mcp.TextContent); ok {
+					size += len(text.Text)
+				}
+			}
+			logLimited(ctx, outcomePartial, *met, 0, size)
+		}
+		return
+	}
+	for i, c := range result.Content {
+		text, ok := c.(mcp.TextContent)
+		if !ok {
+			continue
+		}
+		met, outcome := limitInError(text.Text)
+		if met == nil {
+			continue
+		}
+		logLimited(ctx, outcome, *met, 0, 0)
+		// An indirect dispatch comes through here twice.
+		if outcome == outcomeRefused && !strings.Contains(text.Text, tooLargeNote) {
+			text.Text += ". " + tooLargeNote
+			result.Content[i] = text
+		}
+	}
 }

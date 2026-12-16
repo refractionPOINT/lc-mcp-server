@@ -133,6 +133,7 @@ func RegisterGetEventSchemasBatch() {
 
 			for result := range results {
 				if result.err != nil {
+					tools.NotePartError(ctx, result.err)
 					errors[result.name] = result.err.Error()
 				} else {
 					schemas[result.name] = map[string]interface{}{

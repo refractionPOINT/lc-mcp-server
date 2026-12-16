@@ -2,18 +2,26 @@ package historical
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/api"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/artifacts"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cloudsec"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/core"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/forensics"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/pricing"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/rules"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/schemas"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,6 +77,50 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"export": fakeAPI.Server.URL + "/download"})
 	}
+	export := func(size int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			row := "1," + secret + "\n"
+			_, _ = io.WriteString(w, "id,value\n"+strings.Repeat(row, size/len(row)))
+		}
+	}
+	receipt := "# lc_iac_filters_v1=" + base64.RawURLEncoding.EncodeToString([]byte(`{"has_iac_origin":true}`)) + "\n"
+	withReceipt := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, receipt+"id,value\n1,ok\n") }
+	// rules has one namespace of size bytes, and nothing in the others.
+	rules := func(size int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("namespace") != "managed" {
+				_, _ = io.WriteString(w, `{}`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"rule":{"name":"%s%s"}}`, secret, strings.Repeat("x", size))
+		}
+	}
+	entity := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/entities/resolve") {
+			_, _ = io.WriteString(w, `{"index_ready":true,"results":[{"ambiguous":false,"matches":[`+
+				`{"entity_id":"eh_a","confidence":"authoritative"},{"entity_id":"eh_b","confidence":"authoritative"}]}]}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/eh_a") {
+			testutil.WriteHugeRecordPage(w, "facts", record, 20<<20)
+			return
+		}
+		_, _ = io.WriteString(w, `{"entity":{}}`)
+	}
+	schemas := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/A") {
+			testutil.WriteHugeRecordPage(w, "schema", record, 20<<20)
+			return
+		}
+		_, _ = io.WriteString(w, `{"schema":{"elements":[]}}`)
+	}
+	prices := func(w http.ResponseWriter, _ *http.Request) {
+		testutil.WriteHugeRecordPage(w, "products", record, 9<<20)
+	}
+	// No limit of this server, though a request or an API says so.
+	const madeUp = "the response is larger than the limit of 4155551234 bytes"
+	quoted := func(w http.ResponseWriter, _ *http.Request) { http.Error(w, madeUp, http.StatusBadRequest) }
+	atom := map[string]interface{}{"sid": sid, "atom": sid}
 	query := map[string]interface{}{"query": "-1h | * | * | " + secret}
 	noLimit := map[string]interface{}{"query": query["query"], "limit": float64(1e9)}
 	const big = 20 << 20
@@ -77,21 +129,42 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		tool    string
 		args    map[string]interface{}
 		api     http.HandlerFunc
+		noRoom  bool   // there is no room to decode a large answer
 		outcome string // "" for no line
 		limit   string
 		max     int
 		logged  string // the tool named, when not tool
 	}{
+		"events over the default rows":     {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(record, 1<<20), outcome: "cut", limit: "default_rows", max: tools.DefaultRowLimit},
+		"an export over the default size":  {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings", "q": secret}, api: export(2 << 20), outcome: "cut", limit: "export_bytes", max: tools.DefaultExportBytes},
+		"an export over the largest size":  {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings", "max_bytes": float64(1e9)}, api: export(9 << 20), outcome: "cut", limit: "export_bytes", max: tools.MaxExportBytes},
+		"an export over the caller's size": {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings", "max_bytes": float64(4321)}, api: export(1 << 20), outcome: "cut", limit: "export_bytes", max: 0},
+		"an export chunk over the size":    {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings", "max_rows": float64(1000)}, api: export(2 << 20), outcome: "refused", limit: "export_bytes", max: tools.DefaultExportBytes},
+		"an export with room for nothing":  {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings", "has_iac_origin": true, "max_bytes": float64(len(receipt))}, api: withReceipt, outcome: "refused", limit: "export_bytes", max: 0},
+		"an export within the size":        {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": "findings"}, api: export(1 << 10)},
+		"prices":                           {tool: "get_pricing", args: map[string]interface{}{}, api: prices, outcome: "refused", limit: "response_bytes", max: 8 << 20},
+		"one huge rule namespace":          {tool: "get_detection_rules", args: map[string]interface{}{}, api: rules(big), outcome: "partial", limit: "response_bytes", max: 16 << 20},
+		"a partial answer, indirectly":     {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_detection_rules", "parameters": map[string]interface{}{}}, api: rules(big), outcome: "partial", limit: "response_bytes", max: 16 << 20, logged: "get_detection_rules"},
+		"one huge entity card":             {tool: "cloudsec_entity_pivot", args: map[string]interface{}{"identifier": secret}, api: entity, outcome: "partial", limit: "response_bytes", max: 16 << 20},
+		"one huge event schema":            {tool: "get_event_schemas_batch", args: map[string]interface{}{"event_names": []interface{}{"A", "B"}}, api: schemas, outcome: "partial", limit: "response_bytes", max: 16 << 20},
+		"ordinary rules":                   {tool: "get_detection_rules", args: map[string]interface{}{}, api: rules(10)},
+		"no room":                          {tool: "get_event_by_atom", args: atom, api: page("event", record, 1<<20), noRoom: true, outcome: "busy", limit: "memory"},
+		"no room, through lc_call_tool":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": atom}, api: page("event", record, 1<<20), noRoom: true, outcome: "busy", limit: "memory", logged: "get_event_by_atom"},
+		"no room for one rule namespace":   {tool: "get_detection_rules", args: map[string]interface{}{}, api: rules(1 << 20), noRoom: true, outcome: "partial", limit: "memory"},
+		"no room for an event":             {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(`{"event":"`+secret+strings.Repeat("e", 1<<20)+`"}`, 0), noRoom: true, outcome: "partial", limit: "memory"},
+		"a limit made up by the caller":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": madeUp, "parameters": map[string]interface{}{}}, api: page("event", record, 0), outcome: "refused", limit: "response_bytes", max: 0},
+		"a limit quoted by the API":        {tool: "get_event_by_atom", args: atom, api: quoted, outcome: "refused", limit: "response_bytes", max: 0},
+		"the caller's own limit of events": {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid, "limit": float64(2)}), api: compressed(record, 1<<20)},
 		"detections over the result size":  {tool: "get_historic_detections", args: window(map[string]interface{}{"cat": secret, "limit": float64(1e9)}), api: page("detects", record, big), outcome: "cut", limit: "result_bytes", max: tools.MaxResultBytes},
 		"detections over the default rows": {tool: "get_historic_detections", args: window(nil), api: page("detects", record, 1<<20), outcome: "cut", limit: "default_rows", max: tools.DefaultRowLimit},
 		"a huge event":                     {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(`{"event":"`+secret+strings.Repeat("e", 10<<20)+`"}`, big), outcome: "cut", limit: "page_bytes", max: 2 * tools.MaxResultBytes},
 		"LCQL over the result size":        {tool: "run_lcql_query", args: noLimit, api: search(big), outcome: "cut", limit: "result_bytes", max: tools.MaxResultBytes},
 		"LCQL over the default rows":       {tool: "run_lcql_query", args: query, api: search(1 << 20), outcome: "cut", limit: "default_rows", max: tools.LCQLDefaultRowLimit},
 		"sensors":                          {tool: "list_sensors", args: map[string]interface{}{"selector": secret}, api: sensors, outcome: "cut", limit: "sensor_list_bytes", max: tools.MaxSensorsBytes},
-		"an answer read whole":             {tool: "get_event_by_atom", args: map[string]interface{}{"sid": sid, "atom": sid}, api: page("event", record, big), outcome: "refused", limit: "response_bytes", max: 16 << 20},
+		"an answer read whole":             {tool: "get_event_by_atom", args: atom, api: page("event", record, big), outcome: "refused", limit: "response_bytes", max: 16 << 20},
 		"an artifact":                      {tool: "get_artifact", args: map[string]interface{}{"artifact_id": secret}, api: artifact, outcome: "refused", limit: "download_bytes", max: tools.MaxInlineDownloadBytes},
 		"cut, through lc_call_tool":        {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "run_lcql_query", "parameters": noLimit}, api: search(big), outcome: "cut", limit: "result_bytes", max: tools.MaxResultBytes, logged: "run_lcql_query"},
-		"refused, through lc_call_tool":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": map[string]interface{}{"sid": sid, "atom": sid}}, api: page("event", record, big), outcome: "refused", limit: "response_bytes", max: 16 << 20, logged: "get_event_by_atom"},
+		"refused, through lc_call_tool":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": atom}, api: page("event", record, big), outcome: "refused", limit: "response_bytes", max: 16 << 20, logged: "get_event_by_atom"},
 		"an ordinary answer":               {tool: "get_historic_detections", args: window(nil), api: page("detects", record, 0)},
 		"the caller's own limit":           {tool: "get_historic_detections", args: window(map[string]interface{}{"limit": float64(2)}), api: page("detects", record, 1<<20)},
 	} {
@@ -101,11 +174,16 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 			var logs bytes.Buffer
 			previous := slog.Default()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			restore := func() {}
+			if c.noRoom {
+				restore = largebody.NoRoomForTest()
+			}
 			res, err := tools.CallTool(ctx, c.tool, c.args)
+			restore()
 			slog.SetDefault(previous)
 			require.NoError(t, err)
 			text := lcqlResultText(res)
-			assert.Equal(t, c.outcome == "refused", res.IsError, text[:min(len(text), 300)])
+			assert.Equal(t, c.outcome == "refused" || c.outcome == "busy", res.IsError, text[:min(len(text), 300)])
 
 			var lines []map[string]any
 			for line := range strings.Lines(logs.String()) {
@@ -135,16 +213,47 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 			assert.Equal(t, map[string]any{"level": "INFO", "msg": "Tool answer limited", "tool": tool,
 				"outcome": c.outcome, "limit": c.limit, "limit_value": float64(c.max)}, got)
 			switch {
-			case c.outcome == "refused" || c.limit == "page_bytes":
+			case c.outcome == "partial":
+				assert.Zero(t, rows)
+				assert.Equal(t, float64(len(text)), size)
+			case c.outcome == "refused" || c.outcome == "busy" || c.limit == "page_bytes":
 				assert.Zero(t, rows)
 				assert.Zero(t, size)
 			case c.limit == "default_rows":
 				assert.Equal(t, float64(c.max), rows)
 				assert.Positive(t, size)
+			case c.max == 0:
+				assert.Positive(t, rows)
+				assert.Less(t, size, c.args["max_bytes"].(float64)+200, "the rows and a note")
 			default:
 				assert.Positive(t, rows)
 				assert.InDelta(t, c.max, size, 4096, "filled up to the limit")
 			}
 		})
 	}
+}
+
+// An entity card that is too large is left out, and the answer says why.
+func TestHugeEntityCardSaysWhy(t *testing.T) {
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/entities/resolve"):
+			_, _ = io.WriteString(w, `{"index_ready":true,"results":[{"ambiguous":false,"matches":[`+
+				`{"entity_id":"eh_a","confidence":"authoritative"},{"entity_id":"eh_b","confidence":"authoritative"}]}]}`)
+		case strings.HasSuffix(r.URL.Path, "/eh_a"):
+			testutil.WriteHugeRecordPage(w, "facts", testutil.SmallRecord, 20<<20)
+		default:
+			http.Error(w, "not yours", http.StatusForbidden)
+		}
+	})
+	res, err := tools.CallTool(fakeAPI.Context(t, auth.AuthModeUIDOAuth, queryTestOID), "cloudsec_entity_pivot", map[string]interface{}{"identifier": "x"})
+	require.NoError(t, err)
+	var out struct {
+		CardErrors []map[string]string `json:"card_errors"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lcqlResultText(res)), &out))
+	assert.Equal(t, []map[string]string{
+		{"entity_id": "eh_a", "status": "unavailable", "reason": "the response is larger than the limit of 16 MiB"},
+		{"entity_id": "eh_b", "status": "unavailable"},
+	}, out.CardErrors)
 }

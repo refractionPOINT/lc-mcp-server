@@ -299,7 +299,7 @@ const (
 	// maxExtensionRequestBytes bounds the form a write sends; the gateway's form limit is 10 MB.
 	maxExtensionRequestBytes = 8 << 20
 	// maxExtensionResponseBytes bounds the answer a write reads.
-	maxExtensionResponseBytes = 16 << 20
+	maxExtensionResponseBytes = largebody.MaxBytes
 	// maxExtensionErrorBytes bounds the refusal text a write reports.
 	maxExtensionErrorBytes = 4 << 10
 )

@@ -110,8 +110,9 @@ func addRow[T any](ctx context.Context, rows *BoundedRows, raw json.RawMessage) 
 	return rows.Add(row)
 }
 
-// StoppedAtLimit is why CollectRecords stopped when it reached maxRows with more
-// records to read.
+// StoppedAtLimit is why CollectRecords stopped when it reached maxRows before the
+// end of the records. The API can end a page right after the last record there is, and
+// still name a next one, so there may be more records and not always are.
 const StoppedAtLimit = "limit"
 
 // CollectRecords reads pages of records from the first one until it has maxRows
@@ -164,7 +165,11 @@ func CollectRecords[T any](ctx context.Context, maxRows int, fetch func(cursor s
 func TruncationNote(reason string, rows int, narrow string) string {
 	switch reason {
 	case TruncatedDefaultRowLimit:
-		return fmt.Sprintf("Only the first %d rows are returned because no limit was given; there are more. "+
+		return fmt.Sprintf("Only the first %d rows are returned because no limit was given; there may be more. "+
+			"To see the rest, %s, or pass a larger limit (results stay capped at %d MiB).",
+			rows, narrow, MaxResultBytes>>20)
+	case StoppedAtLimit:
+		return fmt.Sprintf("Only the first %d rows are returned because that is the limit asked for; there may be more. "+
 			"To see the rest, %s, or pass a larger limit (results stay capped at %d MiB).",
 			rows, narrow, MaxResultBytes>>20)
 	case TruncatedMaxResultBytes:

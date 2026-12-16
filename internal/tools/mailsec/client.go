@@ -24,7 +24,7 @@ const maxAnalyzeRequestBytes = 16 << 20
 
 // The parser accepts up to 100 MiB raw MIME. Base64 adds a third, so a
 // privileged original-byte download needs more room than ordinary JSON reads.
-const maxEMLResponseBytes = 160 << 20
+const maxEMLResponseBytes = largebody.MailBytes
 
 // JSON POSTs cannot use GenericPOSTRequest, which encodes form fields. All
 // requests share the authenticated organization's API root, context and token.

@@ -478,6 +478,7 @@ func RegisterGetDetectionRules() {
 			for _, ns := range namespaces {
 				rules, err := org.DRRules(lc.WithNamespace(ns))
 				if err != nil {
+					tools.NotePartError(ctx, err)
 					failures[ns] = err.Error()
 					continue
 				}

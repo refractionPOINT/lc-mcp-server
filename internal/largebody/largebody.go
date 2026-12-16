@@ -29,6 +29,12 @@ const (
 	// be larger read them in part, or refuse them with a way to ask for less.
 	MaxBytes = 16 << 20
 
+	// SmallBytes and ModestBytes are for APIs whose answers are far below MaxBytes,
+	// and MailBytes for a raw mail message.
+	SmallBytes  = 1 << 20
+	ModestBytes = 8 << 20
+	MailBytes   = 160 << 20
+
 	// fromBytes is the size from which responses are decoded one at a time.
 	// Twenty smaller ones decoded together fit.
 	fromBytes = 256 << 10
@@ -63,6 +69,10 @@ const (
 	pollEvery    = 100 * time.Millisecond
 	collectEvery = 500 * time.Millisecond
 )
+
+// Limits are all the limits that a TooLargeError, or the SDK's
+// ResponseTooLargeError, names on this server.
+var Limits = []int64{SmallBytes, ModestBytes, MaxBytes, MailBytes}
 
 // ErrBusy is returned when there was no room for a large response in time. The
 // caller of a write must not read it as "nothing happened".
@@ -197,6 +207,18 @@ func WaitLongerForTest(d time.Duration) {
 		panic("WaitLongerForTest called outside a test")
 	}
 	decoding.maxWait, oversize.maxWait = d, d
+}
+
+// NoRoomForTest leaves no room for large responses, and gives the calls that need
+// some ErrBusy at once, until restore is called. It panics outside a test binary.
+func NoRoomForTest() (restore func()) {
+	if !testing.Testing() {
+		panic("NoRoomForTest called outside a test")
+	}
+	previous := *decoding
+	decoding.maxWait = time.Millisecond
+	decoding.heap = func() uint64 { return previous.budget }
+	return func() { *decoding = previous }
 }
 
 func (g *gate) enter(ctx context.Context, need uint64) (func(), error) {

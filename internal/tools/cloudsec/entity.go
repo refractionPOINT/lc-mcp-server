@@ -260,7 +260,11 @@ func pivotEntity(ctx context.Context, args map[string]interface{}) (*mcp.CallToo
 			seen[id] = true
 			card, err := entityGET(ctx, org, "entities/"+id, nil)
 			if err != nil {
-				failures = append(failures, map[string]interface{}{"entity_id": id, "status": "unavailable"})
+				failure := map[string]interface{}{"entity_id": id, "status": "unavailable"}
+				if tools.NotePartError(ctx, err) {
+					failure["reason"] = err.Error()
+				}
+				failures = append(failures, failure)
 				out["truncated"] = true
 				continue
 			}
