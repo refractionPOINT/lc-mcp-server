@@ -164,7 +164,7 @@ func TestHighRiskToolClassification(t *testing.T) {
 		"set_user_role":    {false, true, true, false, "Sensitive write"},
 		// Third-party model API / internet fetches: read-only but open world.
 		"generate_lcql_query":         {true, false, false, true, "Read"},
-		"start_ai_session":            {false, true, false, true, "Sensitive write"},
+		"start_ai_session":            {true, false, false, false, "Read"}, // refuses every call without a request
 		"list_velociraptor_artifacts": {true, false, false, true, "Read"},
 		"resolve_arl":                 {true, false, false, true, "Read"},
 		// Outputs send org data to third-party destinations.
