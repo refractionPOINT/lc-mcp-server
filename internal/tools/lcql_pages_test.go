@@ -17,16 +17,33 @@ type fakePages struct {
 	pages   []*lc.QueryResponse
 	errAt   int // 1-based page whose fetch fails; 0 for none
 	fetched int
+	// restUnread is what every page reports as RestUnread.
+	restUnread bool
 }
 
 func (f *fakePages) HasMore() bool { return f.fetched < len(f.pages) }
 
-func (f *fakePages) Next() (*lc.QueryResponse, error) {
+// NextLimited keeps the rows of the next page that fit limits, as the SDK does.
+func (f *fakePages) NextLimited(limits lc.PageLimits) (*lc.LimitedPage, error) {
 	f.fetched++
 	if f.fetched == f.errAt {
 		return nil, errors.New("page failed")
 	}
-	return f.pages[f.fetched-1], nil
+	page := f.pages[f.fetched-1]
+	out := &lc.LimitedPage{Partial: page.Partial, RestUnread: f.restUnread}
+	size := 0
+	for _, row := range page.Results {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return nil, err
+		}
+		if size += len(raw); len(out.Rows) >= limits.MaxRows || size > limits.MaxBytes {
+			out.RowsOmitted = true
+			break
+		}
+		out.Rows = append(out.Rows, raw)
+	}
+	return out, nil
 }
 
 func rowsPage(n int, partial *lc.SearchPartialInfo) *lc.QueryResponse {
@@ -227,6 +244,64 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 		assert.Equal(t, `{"cmd":"a && b <c>"}`, string(got.Rows[0]))
 		assert.Equal(t, len(got.Rows[0]), got.Bytes)
 		assert.Equal(t, `{"has_more":false,"results":[{"cmd":"a && b <c>"}]}`, ToJSON(LCQLRowsResult(got, nil)))
+	})
+}
+
+func TestCollectLCQLRowsOnePageBounds(t *testing.T) {
+	noLimit := LCQLLimit{Rows: math.MaxInt}
+
+	t.Run("a page larger than one page may be is cut at the result size cap", func(t *testing.T) {
+		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(20, 1<<20)}}
+		got, err := CollectLCQLRows(it, noLimit, MaxResultBytes)
+		require.NoError(t, err)
+		assert.Len(t, got.Rows, 3)
+		assert.True(t, got.HasMore)
+		assert.Equal(t, TruncatedMaxResultBytes, got.Truncated)
+	})
+
+	t.Run("escaped rows are measured as they are in the answer", func(t *testing.T) {
+		// Each & is six bytes on the wire and one in the answer, so this page is
+		// over MaxResultBytes on the wire only.
+		r := &lc.QueryResponse{Results: []lc.Dict{{"i": 0, "pad": strings.Repeat("&", 600_000)}, {"i": 1, "pad": strings.Repeat("&", 600_000)}}}
+		got, err := CollectLCQLRows(&fakePages{pages: []*lc.QueryResponse{r}}, noLimit, MaxResultBytes)
+		require.NoError(t, err)
+		assert.Len(t, got.Rows, 2)
+		assert.False(t, got.HasMore)
+		assert.Empty(t, got.Truncated)
+	})
+
+	t.Run("a first row larger than a page may be is left out, and the note says why", func(t *testing.T) {
+		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(2, maxLCQLPageBytes)}}
+		got, err := CollectLCQLRows(it, LCQLLimit{Rows: LCQLDefaultRowLimit, Default: true}, MaxResultBytes)
+		require.NoError(t, err)
+		assert.Empty(t, got.Rows)
+		assert.True(t, got.HasMore)
+		out := LCQLRowsResult(got, nil)
+		assert.Equal(t, TruncatedMaxResultBytes, out["truncated_reason"])
+		assert.Contains(t, out["note"], "the first one alone is larger than 8 MiB")
+		assert.Contains(t, out["note"], "select fewer fields")
+	})
+
+	t.Run("the limit is met on the last page when its other rows are left out", func(t *testing.T) {
+		it := manyPages(2, 5)
+		got, err := CollectLCQLRows(it, LCQLLimit{Rows: 7}, MaxResultBytes)
+		require.NoError(t, err)
+		assert.Len(t, got.Rows, 7)
+		assert.True(t, got.HasMore)
+		assert.Empty(t, got.Truncated)
+	})
+
+	t.Run("a page not read to its end says partial is not known, whatever cut it", func(t *testing.T) {
+		for _, limit := range []LCQLLimit{{Rows: 2}, {Rows: 2, Default: true}} {
+			it := manyPages(1, 5)
+			it.restUnread = true
+			got, err := CollectLCQLRows(it, limit, MaxResultBytes)
+			require.NoError(t, err)
+			assert.True(t, got.PartialUnknown)
+			out := LCQLRowsResult(got, nil)
+			assert.Contains(t, out["note"], "not known whether it also skipped")
+			assert.Equal(t, limit.Default, strings.Contains(out["note"].(string), "no limit was given"))
+		}
 	})
 }
 

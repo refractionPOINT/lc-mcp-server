@@ -91,7 +91,7 @@ func TruncationNote(reason string, rows int, narrow string) string {
 			"To see the rest, %s, or pass a larger limit (results stay capped at %d MiB).",
 			rows, narrow, MaxResultBytes>>20)
 	case TruncatedMaxResultBytes:
-		return fmt.Sprintf("Only the first %d rows are returned because they reached the %d MiB result size cap; "+
+		return fmt.Sprintf("Only the first %d rows are returned because the next one would pass the %d MiB result size cap; "+
 			"there are more. To see the rest, %s.", rows, MaxResultBytes>>20, narrow)
 	}
 	return ""

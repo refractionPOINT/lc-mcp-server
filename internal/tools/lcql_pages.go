@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -47,10 +48,19 @@ func LCQLLimitArg(args map[string]interface{}) (LCQLLimit, *mcp.CallToolResult) 
 	return LCQLLimit{Rows: int(f)}, nil
 }
 
+// maxLCQLPageBytes is how many bytes of rows one page may bring into memory,
+// and so also the largest single row an LCQL tool returns. The Search API
+// bounds a page by rows, not bytes, and returns an aggregation in one page, so
+// a page can be hundreds of MB: decoded whole, one took a 4 GiB instance down.
+// It is twice MaxResultBytes because rows arrive with <, > and & escaped, which
+// makes them larger than they are in the answer: the answer stops at
+// MaxResultBytes, not here.
+const maxLCQLPageBytes = 2 * MaxResultBytes
+
 // LCQLPageIterator is the part of *lc.QueryIterator that CollectLCQLRows reads.
 type LCQLPageIterator interface {
 	HasMore() bool
-	Next() (*lc.QueryResponse, error)
+	NextLimited(lc.PageLimits) (*lc.LimitedPage, error)
 }
 
 // LCQLRows is what CollectLCQLRows read from an LCQL query.
@@ -73,32 +83,35 @@ type LCQLRows struct {
 	// must return it to the caller: without it a partial search reads as a
 	// complete one, and a missing match reads as "no such event".
 	Partial *lc.SearchPartialInfo
+	// PartialUnknown is true when the last page was too large to read to its
+	// end, where the Search API says whether that page is partial.
+	PartialUnknown bool
 }
 
 // CollectLCQLRows reads pages from iter until it has limit.Rows rows, the rows
 // reach maxBytes encoded, or the query has no more pages. It fetches no page
 // past the one that reaches a bound, so a caller that stops here should Close
-// the iterator to cancel the search. The first row is always kept.
+// the iterator to cancel the search. The first row is kept whatever maxBytes
+// is, up to maxLCQLPageBytes. No page takes more memory than maxLCQLPageBytes
+// of rows, one of them decoded, whatever its size.
 func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
 	rows := NewBoundedRows(maxBytes, limit.Rows)
 	var out LCQLRows
 	stopped := ""
 	for stopped == "" && iter.HasMore() {
-		resp, err := iter.Next()
+		page, err := iter.NextLimited(lc.PageLimits{MaxRows: limit.Rows - rows.Len(), MaxBytes: maxLCQLPageBytes})
 		if err != nil {
 			out.Rows, out.Bytes = rows.Rows, rows.Bytes
 			return out, err
 		}
-		if resp == nil {
+		if page == nil {
 			break
 		}
-		out.Partial = mergeLCQLPartial(out.Partial, resp.Partial)
-		for _, row := range resp.Results {
-			if rows.Len() >= limit.Rows {
-				stopped = "limit"
-				break
-			}
-			kept, err := rows.Add(row)
+		out.Partial = mergeLCQLPartial(out.Partial, page.Partial)
+		out.PartialUnknown = page.RestUnread
+		for i, raw := range page.Rows {
+			page.Rows[i] = nil // not held twice: as received, and as encoded in rows
+			kept, err := addLCQLRow(rows, raw)
 			if err != nil {
 				out.Rows, out.Bytes = rows.Rows, rows.Bytes
 				return out, err
@@ -108,9 +121,12 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 				break
 			}
 		}
-		if stopped == "" && rows.Len() >= limit.Rows && iter.HasMore() {
-			// The limit landed on this page's last row; more pages exist.
+		switch {
+		case stopped != "":
+		case rows.Len() >= limit.Rows && (page.RowsOmitted || iter.HasMore()):
 			stopped = "limit"
+		case page.RowsOmitted:
+			stopped = TruncatedMaxResultBytes
 		}
 	}
 	out.Rows, out.Bytes = rows.Rows, rows.Bytes
@@ -122,6 +138,17 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 		out.Truncated = TruncatedDefaultRowLimit
 	}
 	return out, nil
+}
+
+// addLCQLRow adds one row as the Search API sent it. The row is decoded and
+// encoded again so that the answer has one form (sorted keys, no HTML
+// escaping) whatever form the Search API used.
+func addLCQLRow(rows *BoundedRows, raw json.RawMessage) (bool, error) {
+	var row lc.Dict
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return false, fmt.Errorf("failed to decode result row: %w", err)
+	}
+	return rows.Add(row)
 }
 
 // mergeLCQLPartial folds one page's partial info into the running total without
@@ -156,7 +183,8 @@ func mergeLCQLPartial(into, page *lc.SearchPartialInfo) *lc.SearchPartialInfo {
 // LCQLRowsResult is the tool result for rows read by CollectLCQLRows: "results"
 // and "has_more", plus "partial" when the search was non-exhaustive, and
 // "truncated_reason" with a "note" when a bound other than the caller's limit
-// cut the rows short. extra adds tool-specific fields.
+// cut the rows short. The note also says when it is not known whether the search
+// was non-exhaustive. extra adds tool-specific fields.
 func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{
 		"results":  r.Rows,
@@ -166,6 +194,15 @@ func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interfa
 		out["partial"] = r.Partial
 	}
 	SetTruncation(out, r.Truncated, len(r.Rows), lcqlNarrow)
+	if r.Truncated == TruncatedMaxResultBytes && len(r.Rows) == 0 {
+		out["note"] = fmt.Sprintf("No rows are returned because the first one alone is larger than %d MiB. "+
+			"To see results, %s.", maxLCQLPageBytes>>20, lcqlNarrow)
+	}
+	if r.PartialUnknown {
+		note, _ := out["note"].(string)
+		out["note"] = strings.TrimSpace(note + " The search returned far more data than could be read, " +
+			"so it is not known whether it also skipped some of the data it searched.")
+	}
 	for k, v := range extra {
 		out[k] = v
 	}
