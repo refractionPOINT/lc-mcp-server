@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -23,11 +25,9 @@ const (
 	// the tool behaves the same everywhere; larger files go through file_path there.
 	maxInlineUploadBytes = 7 * 1024 * 1024
 
-	// maxInlineDownloadBytes bounds how much payload get_payload returns inline
-	// (base64) when no file_path is given. Results above the large-result threshold
-	// are moved to storage by the shared result wrapper when it is configured; this
-	// cap keeps one call from materialising an unbounded response regardless.
-	maxInlineDownloadBytes = 25 * 1024 * 1024
+	// inlineDownloadTimeout bounds a download of at most
+	// tools.MaxInlineDownloadBytes.
+	inlineDownloadTimeout = 2 * time.Minute
 
 	inHTTPAlternativeUpload   = "Send the content inline instead: pass 'file_content' as base64 (up to 7 MiB decoded) and omit 'file_path'."
 	inHTTPAlternativeDownload = "Omit 'file_path': the payload is returned inline as base64 in 'content_base64' (up to 25 MiB)."
@@ -251,22 +251,36 @@ func RegisterGetPayload() {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
 
+			if !toFile {
+				ctx, cancel := context.WithTimeout(ctx, inlineDownloadTimeout)
+				defer cancel()
+				reader, err := org.PayloadReader(ctx, name)
+				if err != nil {
+					return tools.ErrorResultf("failed to download payload '%s': %v", name, err), nil
+				}
+				defer reader.Close()
+				text, err := tools.InlineDownload(ctx, reader, func(size int, content string) map[string]interface{} {
+					return map[string]interface{}{
+						"success":        true,
+						"payload_name":   name,
+						"size":           size,
+						"encoding":       "base64",
+						"content_base64": content,
+					}
+				})
+				if errors.Is(err, tools.ErrDownloadTooLarge) {
+					return tools.ErrorResultf("payload '%s' is %v", name, err), nil
+				}
+				if err != nil {
+					return tools.ErrorResultf("failed to download payload '%s': %v", name, err), nil
+				}
+				return mcp.NewToolResultText(text), nil
+			}
+
+			// Only a server on the caller's own machine writes files.
 			data, err := org.Payload(name)
 			if err != nil {
 				return tools.ErrorResultf("failed to download payload '%s': %v", name, err), nil
-			}
-
-			if !toFile {
-				if len(data) > maxInlineDownloadBytes {
-					return tools.ErrorResultf("payload '%s' is %d bytes, above the %d byte (25 MiB) limit for inline retrieval", name, len(data), maxInlineDownloadBytes), nil
-				}
-				return tools.SuccessResult(map[string]interface{}{
-					"success":        true,
-					"payload_name":   name,
-					"size":           len(data),
-					"encoding":       "base64",
-					"content_base64": base64.StdEncoding.EncodeToString(data),
-				}), nil
 			}
 
 			// Create parent directories if needed

@@ -260,7 +260,7 @@ func RegisterGetAdapterSensors() {
 		Profile:     "platform_admin",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_adapter_sensors",
-			mcp.WithDescription("List the sensors created by an external or cloud adapter (matched by the adapter's installation key)"),
+			mcp.WithDescription("List the sensors created by an external or cloud adapter (matched by the adapter's installation key)."+tools.SensorsCutNote),
 			mcp.WithString("adapter_name",
 				mcp.Required(),
 				mcp.Description("Name of the adapter")),
@@ -304,34 +304,33 @@ func RegisterGetAdapterSensors() {
 
 			// Match sensors whose iid equals the adapter's installation key.
 			selector := fmt.Sprintf("iid == \"%s\"", ikey)
-			sensors, err := org.ListSensorsFromSelector(selector)
-			if err != nil {
-				return tools.ErrorResultf("failed to list sensors for adapter '%s': %v", adapterName, err), nil
-			}
-
-			result := make([]map[string]interface{}, 0, len(sensors))
-			for sid, s := range sensors {
+			sensors, cut, err := tools.CollectSensors(ctx, org, lc.ListSensorsOptions{Selector: selector}, func(s *lc.Sensor) map[string]interface{} {
 				// Defensive: only keep sensors whose iid actually matches, in
 				// case the selector is interpreted loosely by the backend.
 				if s.IID != "" && s.IID != ikey {
-					continue
+					return nil
 				}
-				result = append(result, map[string]interface{}{
-					"sid":      sid,
+				return map[string]interface{}{
+					"sid":      s.SID,
 					"iid":      s.IID,
 					"hostname": s.Hostname,
 					"platform": s.Platform,
 					"did":      s.DID,
-				})
+				}
+			})
+			if err != nil {
+				return tools.ErrorResultf("failed to list sensors for adapter '%s': %v", adapterName, err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
+			result := map[string]interface{}{
 				"adapter_name":     adapterName,
 				"adapter_type":     adapterType,
 				"installation_key": ikey,
-				"sensors":          result,
-				"count":            len(result),
-			}), nil
+				"sensors":          sensors.Rows,
+				"count":            sensors.Len(),
+			}
+			tools.SetSensorsCut(result, cut, sensors.Len(), "call list_sensors with a selector that also narrows by hostname or tag")
+			return tools.SuccessResult(result), nil
 		},
 	})
 }

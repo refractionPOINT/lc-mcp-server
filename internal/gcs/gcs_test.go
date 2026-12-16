@@ -558,17 +558,26 @@ func TestWrapMCPResultAnswerForAStoredResult(t *testing.T) {
 		assert.Equal(t, text, stored, "the caller downloads the result as the tool gave it")
 	})
 
+	t.Run("a partial result says what failed, and a page says where the next one starts", func(t *testing.T) {
+		answer, _ := wrapText(t, `{"truncated":true,"error":"page failed",`+rows+`,"next_cursor":"c-2"}`)
+		assert.Equal(t, true, answer["truncated"])
+		assert.Equal(t, "page failed", answer["error"])
+		assert.Equal(t, "c-2", answer["next_cursor"])
+	})
+
 	t.Run("a result that says nothing about it gets no such field", func(t *testing.T) {
-		answer, _ := wrapText(t, `{`+rows+`}`)
-		for _, name := range []string{"has_more", "truncated", "truncated_reason", "partial", "note"} {
+		answer, _ := wrapText(t, `{"error":"","next_cursor":null,`+rows+`}`)
+		for _, name := range []string{"has_more", "truncated", "truncated_reason", "partial", "note", "error", "next_cursor"} {
 			assert.NotContains(t, answer, name)
 		}
 	})
 
 	t.Run("a field too large for a small answer is left in the file", func(t *testing.T) {
-		answer, _ := wrapText(t, `{"truncated":true,"note":"`+strings.Repeat("a", 5000)+`"}`)
+		answer, _ := wrapText(t, `{"truncated":true,"note":"`+strings.Repeat("a", 10_000)+`","next_cursor":"`+strings.Repeat("c", 8192)+`"}`)
 		assert.Equal(t, true, answer["truncated"])
 		assert.NotContains(t, answer, "note")
+		assert.Equal(t, []any{"note"}, answer["fields_only_in_stored_result"])
+		assert.Len(t, answer["next_cursor"], 8192, "the longest cursor there is")
 	})
 
 	t.Run("a list", func(t *testing.T) {

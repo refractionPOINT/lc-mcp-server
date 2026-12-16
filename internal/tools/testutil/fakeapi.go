@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 // FakeAPI is a local stand-in for the LimaCharlie REST gateway, so a tool handler can be
@@ -59,6 +60,7 @@ func InstallFakeAPI() (*FakeAPI, func()) {
 		h(w, r)
 	}))
 	os.Setenv("LC_API_URL", f.Server.URL)
+	largebody.WaitLongerForTest(5 * time.Minute)
 	return f, f.Server.Close
 }
 

@@ -57,7 +57,7 @@ func rowsPage(n int, partial *lc.SearchPartialInfo) *lc.QueryResponse {
 func TestCollectLCQLRows(t *testing.T) {
 	t.Run("limit inside a page truncates it and reports more", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(3, nil), rowsPage(3, nil)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: 2}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: 2}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 2)
 		assert.True(t, got.HasMore)
@@ -66,7 +66,7 @@ func TestCollectLCQLRows(t *testing.T) {
 
 	t.Run("limit at the end of the last page is not more", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(2, nil), rowsPage(2, nil)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: 4}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: 4}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 4)
 		assert.False(t, got.HasMore)
@@ -74,7 +74,7 @@ func TestCollectLCQLRows(t *testing.T) {
 
 	t.Run("limit at a page boundary with pages left is more, without fetching them", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(2, nil), rowsPage(2, nil)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: 2}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: 2}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.True(t, got.HasMore)
 		assert.Equal(t, 1, it.fetched)
@@ -82,7 +82,7 @@ func TestCollectLCQLRows(t *testing.T) {
 
 	t.Run("empty pages are read through", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(0, nil), rowsPage(0, nil), rowsPage(1, nil)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 1)
 		assert.False(t, got.HasMore)
@@ -91,7 +91,7 @@ func TestCollectLCQLRows(t *testing.T) {
 
 	t.Run("a page error is returned", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(1, nil), rowsPage(1, nil)}, errAt: 2}
-		_, err := CollectLCQLRows(it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
+		_, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
 		require.Error(t, err)
 	})
 
@@ -99,7 +99,7 @@ func TestCollectLCQLRows(t *testing.T) {
 		p1 := &lc.SearchPartialInfo{Reasons: []string{"batch_fetch_error"}, BatchFetchErrors: 2}
 		p3 := &lc.SearchPartialInfo{Reasons: []string{"event_too_large", "batch_fetch_error"}, BatchFetchErrors: 1, EventsSkippedTooLarge: 5, BatchesAbandonedTooSlow: 7}
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(1, p1), rowsPage(1, nil), rowsPage(1, p3)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
 		require.NoError(t, err)
 		require.NotNil(t, got.Partial)
 		assert.Equal(t, []string{"batch_fetch_error", "event_too_large"}, got.Partial.Reasons)
@@ -112,7 +112,7 @@ func TestCollectLCQLRows(t *testing.T) {
 
 	t.Run("no partial page leaves Partial nil", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{rowsPage(1, nil)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: math.MaxInt}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Nil(t, got.Partial)
 	})
@@ -153,7 +153,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("no limit stops at the default row limit without reading the remaining pages", func(t *testing.T) {
 		it := manyPages(50, 300) // 15000 rows on offer
-		got, err := CollectLCQLRows(it, defaultLimit, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, LCQLDefaultRowLimit)
 		assert.True(t, got.HasMore)
@@ -163,7 +163,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("no limit on a result that ends at the default limit is not cut", func(t *testing.T) {
 		it := manyPages(4, LCQLDefaultRowLimit/4)
-		got, err := CollectLCQLRows(it, defaultLimit, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, LCQLDefaultRowLimit)
 		assert.False(t, got.HasMore)
@@ -172,7 +172,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("no limit with the default reached at a page boundary and pages left is cut", func(t *testing.T) {
 		it := manyPages(5, LCQLDefaultRowLimit/4)
-		got, err := CollectLCQLRows(it, defaultLimit, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, MaxResultBytes)
 		require.NoError(t, err)
 		assert.True(t, got.HasMore)
 		assert.Equal(t, TruncatedDefaultRowLimit, got.Truncated)
@@ -181,7 +181,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("an explicit limit reached is not a truncation", func(t *testing.T) {
 		it := manyPages(3, 5)
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: 7}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: 7}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 7)
 		assert.True(t, got.HasMore)
@@ -193,7 +193,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 		for i := 0; i < 20; i++ {
 			it.pages = append(it.pages, paddedPage(10, 1000))
 		}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: math.MaxInt}, 25_000)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: math.MaxInt}, 25_000)
 		require.NoError(t, err)
 		assert.LessOrEqual(t, got.Bytes, 25_000)
 		assert.Greater(t, got.Bytes, 25_000-1100, "it stops at the row that would cross the ceiling, not before")
@@ -210,7 +210,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("the byte ceiling also applies with no limit", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(10, 1000), paddedPage(10, 1000)}}
-		got, err := CollectLCQLRows(it, defaultLimit, 5_000)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, 5_000)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 4)
 		assert.Equal(t, TruncatedMaxResultBytes, got.Truncated)
@@ -218,9 +218,9 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("rows that end exactly at the ceiling with nothing left are not cut", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(3, 1000)}}
-		probe, err := CollectLCQLRows(&fakePages{pages: []*lc.QueryResponse{paddedPage(3, 1000)}}, defaultLimit, MaxResultBytes)
+		probe, err := CollectLCQLRows(t.Context(), &fakePages{pages: []*lc.QueryResponse{paddedPage(3, 1000)}}, defaultLimit, MaxResultBytes)
 		require.NoError(t, err)
-		got, err := CollectLCQLRows(it, defaultLimit, probe.Bytes)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, probe.Bytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 3)
 		assert.False(t, got.HasMore)
@@ -229,7 +229,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("a single row larger than the ceiling is returned, not an empty answer", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(2, 5000)}}
-		got, err := CollectLCQLRows(it, defaultLimit, 1000)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, 1000)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 1)
 		assert.True(t, got.HasMore)
@@ -238,7 +238,7 @@ func TestCollectLCQLRowsBounds(t *testing.T) {
 
 	t.Run("rows are kept as their JSON, without HTML escaping", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{{Results: []lc.Dict{{"cmd": "a && b <c>"}}}}}
-		got, err := CollectLCQLRows(it, defaultLimit, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, defaultLimit, MaxResultBytes)
 		require.NoError(t, err)
 		require.Len(t, got.Rows, 1)
 		assert.Equal(t, `{"cmd":"a && b <c>"}`, string(got.Rows[0]))
@@ -252,7 +252,7 @@ func TestCollectLCQLRowsOnePageBounds(t *testing.T) {
 
 	t.Run("a page larger than one page may be is cut at the result size cap", func(t *testing.T) {
 		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(20, 1<<20)}}
-		got, err := CollectLCQLRows(it, noLimit, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, noLimit, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 3)
 		assert.True(t, got.HasMore)
@@ -263,7 +263,7 @@ func TestCollectLCQLRowsOnePageBounds(t *testing.T) {
 		// Each & is six bytes on the wire and one in the answer, so this page is
 		// over MaxResultBytes on the wire only.
 		r := &lc.QueryResponse{Results: []lc.Dict{{"i": 0, "pad": strings.Repeat("&", 600_000)}, {"i": 1, "pad": strings.Repeat("&", 600_000)}}}
-		got, err := CollectLCQLRows(&fakePages{pages: []*lc.QueryResponse{r}}, noLimit, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), &fakePages{pages: []*lc.QueryResponse{r}}, noLimit, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 2)
 		assert.False(t, got.HasMore)
@@ -271,8 +271,8 @@ func TestCollectLCQLRowsOnePageBounds(t *testing.T) {
 	})
 
 	t.Run("a first row larger than a page may be is left out, and the note says why", func(t *testing.T) {
-		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(2, maxLCQLPageBytes)}}
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: LCQLDefaultRowLimit, Default: true}, MaxResultBytes)
+		it := &fakePages{pages: []*lc.QueryResponse{paddedPage(2, maxPageBytes)}}
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: LCQLDefaultRowLimit, Default: true}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Empty(t, got.Rows)
 		assert.True(t, got.HasMore)
@@ -284,7 +284,7 @@ func TestCollectLCQLRowsOnePageBounds(t *testing.T) {
 
 	t.Run("the limit is met on the last page when its other rows are left out", func(t *testing.T) {
 		it := manyPages(2, 5)
-		got, err := CollectLCQLRows(it, LCQLLimit{Rows: 7}, MaxResultBytes)
+		got, err := CollectLCQLRows(t.Context(), it, LCQLLimit{Rows: 7}, MaxResultBytes)
 		require.NoError(t, err)
 		assert.Len(t, got.Rows, 7)
 		assert.True(t, got.HasMore)
@@ -295,7 +295,7 @@ func TestCollectLCQLRowsOnePageBounds(t *testing.T) {
 		for _, limit := range []LCQLLimit{{Rows: 2}, {Rows: 2, Default: true}} {
 			it := manyPages(1, 5)
 			it.restUnread = true
-			got, err := CollectLCQLRows(it, limit, MaxResultBytes)
+			got, err := CollectLCQLRows(t.Context(), it, limit, MaxResultBytes)
 			require.NoError(t, err)
 			assert.True(t, got.PartialUnknown)
 			out := LCQLRowsResult(got, nil)

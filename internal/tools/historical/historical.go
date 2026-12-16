@@ -267,7 +267,7 @@ func RegisterRunLCQLQuery() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit, tools.MaxResultBytes)
+			rows, err := tools.CollectLCQLRows(ctx, iter, limit, tools.MaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
@@ -355,7 +355,7 @@ func RegisterRunLCQLQueryFree() {
 			}
 			defer func() { _ = iter.Close() }() // always nil: Close cancels best effort
 
-			rows, err := tools.CollectLCQLRows(iter, limit, tools.MaxResultBytes)
+			rows, err := tools.CollectLCQLRows(ctx, iter, limit, tools.MaxResultBytes)
 			if err != nil {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
@@ -590,51 +590,21 @@ func RegisterGetHistoricDetections() {
 
 			// Create the request
 			req := lc.HistoricalDetectionsRequest{
-				SID:    sid,
-				Cat:    cat,
-				Cursor: "-", // Start from the beginning
-				Start:  start,
-				End:    end,
-				Limit:  limit,
+				SID:   sid,
+				Cat:   cat,
+				Start: start,
+				End:   end,
+				Limit: limit,
 			}
 
 			// Fetch detections page by page, and stop at the row limit or the
-			// result size cap: no page past the one that reaches a bound is
-			// fetched.
-			detects := tools.NewBoundedRows(tools.MaxResultBytes, rowLimit.Rows)
-			stopped := ""
-			for stopped == "" {
-				resp, err := org.HistoricalDetections(req)
-				if err != nil {
-					return tools.ErrorResultf("failed to get historical detections: %v", err), nil
-				}
-
-				for i := range resp.Detects {
-					if detects.Len() >= rowLimit.Rows {
-						stopped = "limit"
-						break
-					}
-					kept, err := detects.Add(&resp.Detects[i])
-					if err != nil {
-						return tools.ErrorResultf("failed to get historical detections: %v", err), nil
-					}
-					if !kept {
-						stopped = tools.TruncatedMaxResultBytes
-						break
-					}
-				}
-
-				// Check if there's a next cursor
-				if resp.NextCursor == "" {
-					break
-				}
-				if stopped == "" && detects.Len() >= rowLimit.Rows {
-					// The limit landed on this page's last row; more pages exist.
-					stopped = "limit"
-				}
-
-				// Update cursor for next iteration
-				req.Cursor = resp.NextCursor
+			// result size cap.
+			detects, stopped, err := tools.CollectRecords[lc.Detect](ctx, rowLimit.Rows, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
+				req.Cursor = cursor
+				return org.HistoricalDetectionsLimited(ctx, req, limits)
+			})
+			if err != nil {
+				return tools.ErrorResultf("failed to get historical detections: %v", err), nil
 			}
 
 			result := map[string]interface{}{
@@ -643,10 +613,11 @@ func RegisterGetHistoricDetections() {
 			}
 			// The caller's own limit reached adds nothing, as before.
 			reason := stopped
-			if reason == "limit" {
+			if reason == tools.StoppedAtLimit {
 				reason = ""
 				if rowLimit.Default {
 					reason = tools.TruncatedDefaultRowLimit
+					tools.LogDefaultRowLimit(ctx, detects)
 				}
 			}
 			tools.SetTruncation(result, reason, detects.Len(), "narrow the time range, or filter by sid or cat")

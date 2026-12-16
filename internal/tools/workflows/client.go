@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
@@ -109,9 +111,6 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 		if readErr != nil {
 			return nil, fmt.Errorf("could not read the workflows API's answer; its outcome is unknown: %w", readErr)
 		}
-		if len(raw) > maxResponseBytes {
-			return nil, fmt.Errorf("the workflows API's answer exceeded %d bytes", maxResponseBytes)
-		}
 		// The gateway authenticates before it sends anything to the workflows service, so a 401 is the only
 		// answer that is safe to repeat, once, after a token refresh.
 		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && org.RefreshJWT(0) != "" {
@@ -120,8 +119,13 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 		if response.StatusCode < 200 || response.StatusCode > 299 {
 			return nil, &gatewayError{Status: response.StatusCode, Message: errorMessage(raw)}
 		}
+		if len(raw) > maxResponseBytes {
+			return nil, largebody.TooLargeError{Limit: maxResponseBytes}
+		}
 		var out map[string]interface{}
-		if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
+			return nil, err
+		} else if err != nil || out == nil {
 			return nil, fmt.Errorf("the workflows API did not answer with a JSON object")
 		}
 		return out, nil

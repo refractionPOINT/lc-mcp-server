@@ -2,9 +2,8 @@ package artifacts
 
 import (
 	"context"
-	"encoding/base64"
+	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"time"
 
@@ -98,7 +97,7 @@ func RegisterGetArtifact() {
 		Profile:     "live_investigation",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_artifact",
-			mcp.WithDescription("Download an artifact, or get a signed URL for it. Prefer get_url_only for large artifacts: downloading returns the whole body base64-encoded."),
+			mcp.WithDescription("Download an artifact, or get a signed URL for it. Prefer get_url_only for large artifacts: downloading returns the whole body base64-encoded, and is refused above 25 MiB."),
 			mcp.WithString("artifact_id",
 				mcp.Required(),
 				mcp.Description("Artifact ID to retrieve")),
@@ -159,17 +158,21 @@ func RegisterGetArtifact() {
 			}
 			defer reader.Close()
 
-			// Read the artifact data
-			data, err := io.ReadAll(reader)
+			text, err := tools.InlineDownload(ctx, reader, func(size int, content string) map[string]interface{} {
+				return map[string]interface{}{
+					"artifact_id": artifactID,
+					"size":        size,
+					"data":        content,
+				}
+			})
+			if errors.Is(err, tools.ErrDownloadTooLarge) {
+				return tools.ErrorResultf("artifact %s is %v; call get_artifact again with get_url_only true for a link to download it", artifactID, err), nil
+			}
 			if err != nil {
 				return tools.ErrorResultf("failed to read artifact data: %v", err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
-				"artifact_id": artifactID,
-				"size":        len(data),
-				"data":        base64.StdEncoding.EncodeToString(data),
-			}), nil
+			return mcp.NewToolResultText(text), nil
 		},
 	})
 }

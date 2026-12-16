@@ -2,7 +2,7 @@ package cloudsec
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
@@ -173,10 +174,12 @@ func entityGET(ctx context.Context, org *lc.Organization, suffix string, query u
 		return nil, err
 	}
 	if len(raw) > maxJSONResponseBytes {
-		return nil, fmt.Errorf("entity response exceeds byte limit")
+		return nil, largebody.TooLargeError{Limit: maxJSONResponseBytes}
 	}
 	var response map[string]interface{}
-	if json.Unmarshal(raw, &response) != nil || response == nil {
+	if err := largebody.Unmarshal(ctx, raw, &response); errors.Is(err, largebody.ErrBusy) {
+		return nil, err
+	} else if err != nil || response == nil {
 		return nil, fmt.Errorf("invalid entity response")
 	}
 	return response, nil

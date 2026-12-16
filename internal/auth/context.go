@@ -9,6 +9,7 @@ import (
 	"log/slog"
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 // contextKey is an unexported type for context keys to prevent collisions
@@ -172,6 +173,9 @@ func (a *AuthContext) GetClientOptions() lc.ClientOptions {
 		// Empty unless LC_JWT_URL is set (a credential broker in front of
 		// jwt-generation); the SDK mints its JWTs there instead of production.
 		JWTURL: JWTURL(),
+		// The SDK holds a whole response and decodes it, whatever its size.
+		MaxResponseBytes: largebody.MaxBytes,
+		BeforeDecode:     largebody.BeforeDecode,
 	}
 	return opts
 }

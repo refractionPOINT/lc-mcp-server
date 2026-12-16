@@ -4,20 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
 var httpClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-const maxResponseBytes = 32 << 20
+const maxResponseBytes = largebody.MaxBytes
 const maxRequestBytes = 1 << 20
 const maxAnalyzeRequestBytes = 16 << 20
 
@@ -80,24 +81,28 @@ func request(ctx context.Context, method, suffix string, query url.Values, body 
 		if method == http.MethodGet && strings.HasSuffix(suffix, "/eml") {
 			responseLimit = maxEMLResponseBytes
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
+		raw, release, readErr := largebody.ReadUpTo(ctx, response.Body, responseLimit)
+		defer release()
 		response.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("could not read the outcome; a write may already have completed: %w", readErr)
 		}
-		if len(raw) > responseLimit {
-			return nil, fmt.Errorf("response exceeded %d bytes", responseLimit)
-		}
 		// Authentication is checked before any action. Only an explicit 401 can
 		// refresh once; 429/5xx/timeouts never cause a second write.
 		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && org.RefreshJWT(0) != "" {
+			release()
 			continue
 		}
 		if response.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(raw)))
+			return nil, fmt.Errorf("HTTP %d: %s", response.StatusCode, largebody.ErrorText(raw))
+		}
+		if len(raw) > responseLimit {
+			return nil, largebody.TooLargeError{Limit: int64(responseLimit)}
 		}
 		var out map[string]interface{}
-		if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
+			return nil, err
+		} else if err != nil || out == nil {
 			return nil, fmt.Errorf("server did not return a JSON object")
 		}
 		return out, nil
