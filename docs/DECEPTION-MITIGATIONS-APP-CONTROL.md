@@ -12,9 +12,11 @@ Every profile is also part of `all`. The `_readonly` profiles hold the reads onl
 `deception_readonly` also leaves out `deception_get_drop`, which returns a drop's
 secret paste value.
 
-Network Control is a **preview**: no released sensor enforces it yet. Its hives
-exist only in organizations where Network Control is enabled; elsewhere its tools
-fail with `UNKNOWN_HIVE`.
+Network Control is available in every region. It comes with `ext-app-control` and
+reuses its permissions, `app_control.get` and `app_control.set`. Sensors enforce
+it on Windows, macOS and Linux from endpoint agent 5.6.0; Windows also needs
+kernel driver 5.6.0. See the
+[Network Control documentation](https://docs.limacharlie.io/5-integrations/extensions/limacharlie/network-control/).
 
 ## Permissions
 
@@ -122,8 +124,8 @@ belong to that agent, not to an assistant.
 | `app_control_allow_observations` | Write allow rules for observed applications |
 | `app_control_list_policies` / `app_control_get_policy` / `app_control_set_policy` / `app_control_delete_policy` | Application Control policies |
 | `app_control_list_rules` / `app_control_get_rule` / `app_control_set_rule` / `app_control_delete_rule` | Application Control rules |
-| `network_control_list_policies` / `network_control_get_policy` / `network_control_set_policy` / `network_control_delete_policy` | Network Control policies (preview) |
-| `network_control_list_rules` / `network_control_get_rule` / `network_control_set_rule` / `network_control_delete_rule` | Network Control rules (preview) |
+| `network_control_list_policies` / `network_control_get_policy` / `network_control_set_policy` / `network_control_delete_policy` | Network Control policies |
+| `network_control_list_rules` / `network_control_get_rule` / `network_control_set_rule` / `network_control_delete_rule` | Network Control rules |
 
 A rule with no `policies` applies to every policy.
 

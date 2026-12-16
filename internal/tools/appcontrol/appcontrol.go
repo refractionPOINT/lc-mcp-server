@@ -111,16 +111,16 @@ func init() {
 		ListTool:    "app_control_list_rules", GetTool: "app_control_get_rule", SetTool: "app_control_set_rule", DeleteTool: "app_control_delete_rule",
 	})
 
-	const netPreview = " Network Control is a preview: no released sensor enforces it yet, and the hives answer only where it is enabled."
+	const netRequirements = " Network Control comes with the ext-app-control extension. Sensors enforce it on Windows, macOS and Linux from endpoint agent 5.6.0; Windows also needs kernel driver 5.6.0."
 	hive.RegisterProductRecordTools(hive.ProductRecordTools{
 		Profile: profile, Hive: "network_control_policy", Noun: "Network Control policy", Plural: "Network Control policies",
-		About:       "Network Control policies: who gets a host firewall posture and how hard it is enforced. data: mode (off, permissive, permissive_sync, enforcing), default_inbound and default_outbound (allow, deny or monitor, for a flow no rule matches), platforms, tags, priority, notify_users, max_age_sec." + netPreview,
+		About:       "Network Control policies: who gets a host firewall posture and how hard it is enforced. data: mode (off, permissive, permissive_sync, enforcing), default_inbound and default_outbound (allow, deny or monitor, for a flow no rule matches), platforms, tags, priority, notify_users, max_age_sec." + netRequirements,
 		Permissions: appPerms,
 		ListTool:    "network_control_list_policies", GetTool: "network_control_get_policy", SetTool: "network_control_set_policy", DeleteTool: "network_control_delete_policy",
 	})
 	hive.RegisterProductRecordTools(hive.ProductRecordTools{
 		Profile: profile, Hive: "network_control_rule", Noun: "Network Control rule", Plural: "Network Control rules",
-		About:       "Network Control rules: data: order, action (allow, deny or monitor), direction (inbound, outbound or both), protocols, ports, remote_nets (cidrs, lookups), remote_domains (domains, lookups), apps, users, schedule, not_before, not_after, and policies (the policy names it applies to; empty: every policy)." + netPreview,
+		About:       "Network Control rules: data: order, action (allow, deny or monitor), direction (inbound, outbound or both), protocols, ports, remote_nets (cidrs, lookups), remote_domains (domains, lookups), apps, users, schedule, not_before, not_after, and policies (the policy names it applies to; empty: every policy)." + netRequirements,
 		Permissions: appPerms,
 		ListTool:    "network_control_list_rules", GetTool: "network_control_get_rule", SetTool: "network_control_set_rule", DeleteTool: "network_control_delete_rule",
 	})

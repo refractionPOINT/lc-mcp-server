@@ -80,14 +80,14 @@ var toolAnnotations = map[string]Annotation{
 	"app_control_set_observation_status":  destroy().Idem(), // ext set_observation_status overwrites the triage status of the selection; same args converge
 	"app_control_set_policy":              destroy().Idem(), // hive SET app_control_policy creates or replaces a policy (mode/stance decide what is blocked on the fleet); same data repeat is a no-op
 	"app_control_set_rule":                destroy().Idem(), // hive SET app_control_rule creates or replaces a rule; same data repeat is a no-op
-	"network_control_delete_policy":       destroy().Idem(), // hive DELETE network_control_policy record (preview); irreversible
-	"network_control_delete_rule":         destroy().Idem(), // hive DELETE network_control_rule record (preview); irreversible
+	"network_control_delete_policy":       destroy().Idem(), // hive DELETE network_control_policy record; irreversible
+	"network_control_delete_rule":         destroy().Idem(), // hive DELETE network_control_rule record; irreversible
 	"network_control_get_policy":          read(),           // hive GET network_control_policy record
 	"network_control_get_rule":            read(),           // hive GET network_control_rule record
 	"network_control_list_policies":       read(),           // hive list network_control_policy, paged
 	"network_control_list_rules":          read(),           // hive list network_control_rule, paged
-	"network_control_set_policy":          destroy().Idem(), // hive SET network_control_policy creates or replaces a policy (preview); same data repeat is a no-op
-	"network_control_set_rule":            destroy().Idem(), // hive SET network_control_rule creates or replaces a rule (preview); same data repeat is a no-op
+	"network_control_set_policy":          destroy().Idem(), // hive SET network_control_policy creates or replaces a policy; same data repeat is a no-op
+	"network_control_set_rule":            destroy().Idem(), // hive SET network_control_rule creates or replaces a rule; same data repeat is a no-op
 	// --- artifacts ---
 	"get_artifact":   read(), // GET of artifact metadata/signed URL, or ExportArtifact download; no state change
 	"list_artifacts": read(), // GenericGETRequest insight/{oid}/artifacts listing only
