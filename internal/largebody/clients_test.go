@@ -99,7 +99,8 @@ func TestAnswersOverTheLimitAreRefusedWithANote(t *testing.T) {
 
 // A refusal is told by its status, however long its body, and quoted in part.
 func TestLongErrorIsStillAnError(t *testing.T) {
-	for _, tool := range []string{"expand_investigation", "mailsec_list_messages", "mitigation_approve", "workflow_list_monitors"} {
+	for _, tool := range []string{"expand_investigation", "mailsec_list_messages", "mitigation_approve", "workflow_list_monitors",
+		"cloudsec_entity_search", "cloudsec_create_compliance_run"} {
 		t.Run(tool, func(t *testing.T) {
 			fakeAPI.Handle(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusForbidden)

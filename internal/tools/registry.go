@@ -1227,30 +1227,35 @@ func (reg *ToolRegistration) Invoke(ctx context.Context, args map[string]interfa
 	if reg.Tool != nil {
 		handle = reg.Tool.Handle
 	}
+	ctx = withInvokedTool(ctx, reg.ToolName())
 	result, err := handle(ctx, args)
-	explainTooLarge(result)
+	explainTooLarge(ctx, result)
 	return result, err
 }
 
 // tooLargeText is in the error of every API answer refused for its size: the SDK's
 // lc.ResponseTooLargeError, and largebody.TooLargeError from this server's own
 // clients.
-var tooLargeText = regexp.MustCompile(`the response is larger than the limit of \d+ (MiB|bytes)`)
+var tooLargeText = regexp.MustCompile(`the response is larger than the limit of (\d+) (MiB|bytes)`)
 
 // tooLargeNote tells the caller what that means.
 const tooLargeNote = "The request was carried out, but its answer is too large to return. " +
 	"To get an answer, ask for less: narrow the filters, the time range or the page size."
 
-// explainTooLarge adds tooLargeNote to an error result that needs it. It is done
+// explainTooLarge adds tooLargeNote to an error result that needs it, and logs it. It is done
 // here, on the text, because any tool can meet such an answer, and each puts
 // errors into its result in its own way.
-func explainTooLarge(result *mcp.CallToolResult) {
+func explainTooLarge(ctx context.Context, result *mcp.CallToolResult) {
 	if result == nil || !result.IsError {
 		return
 	}
 	for i, c := range result.Content {
-		// An indirect dispatch comes through here twice.
-		if text, ok := c.(mcp.TextContent); ok && tooLargeText.MatchString(text.Text) && !strings.Contains(text.Text, tooLargeNote) {
+		text, ok := c.(mcp.TextContent)
+		if !ok || strings.Contains(text.Text, tooLargeNote) {
+			continue // an indirect dispatch comes through here twice
+		}
+		if match := tooLargeText.FindStringSubmatch(text.Text); match != nil {
+			logRefused(ctx, limitResponseBytes, responseLimit(match))
 			text.Text += ". " + tooLargeNote
 			result.Content[i] = text
 		}

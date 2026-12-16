@@ -617,6 +617,7 @@ func RegisterGetHistoricDetections() {
 				reason = ""
 				if rowLimit.Default {
 					reason = tools.TruncatedDefaultRowLimit
+					tools.LogDefaultRowLimit(ctx, detects)
 				}
 			}
 			tools.SetTruncation(result, reason, detects.Len(), "narrow the time range, or filter by sid or cat")

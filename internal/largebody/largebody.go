@@ -100,14 +100,19 @@ func ErrorText(raw []byte) string {
 
 // ReadUpTo reads r up to one byte past limit, so that the caller can tell a body
 // of limit bytes from a larger one. When limit is above sharedBytes, one body at a
-// time is read past that size, and until release is called.
+// time is read past MaxBytes, and until release is called. The others wait with
+// that much of theirs: with more, what 20 of them hold would keep them all out.
 func ReadUpTo(ctx context.Context, r io.Reader, limit int) (raw []byte, release func(), err error) {
 	release = func() {}
+	first := limit
+	if limit > sharedBytes {
+		first = MaxBytes
+	}
 	buf := bytes.Buffer{}
-	if _, err := io.Copy(&buf, io.LimitReader(r, int64(min(limit, sharedBytes))+1)); err != nil {
+	if _, err := io.Copy(&buf, io.LimitReader(r, int64(first)+1)); err != nil {
 		return nil, release, err
 	}
-	if buf.Len() <= sharedBytes || limit <= sharedBytes {
+	if buf.Len() <= first || first == limit {
 		return buf.Bytes(), release, nil
 	}
 	if release, err = oversize.enter(ctx, uint64(limit)*copyFactor); err != nil {
@@ -170,7 +175,7 @@ type gate struct {
 var (
 	// decoding is held while a large response is decoded.
 	decoding = newGate()
-	// oversize is held while a body larger than sharedBytes is in memory.
+	// oversize is held while a body that ReadUpTo reads alone is in memory.
 	oversize = newGate()
 )
 

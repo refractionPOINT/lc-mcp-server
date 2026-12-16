@@ -27,6 +27,7 @@ func InlineDownload(ctx context.Context, r io.Reader, answer func(size int, cont
 		return "", err
 	}
 	if len(data) > MaxInlineDownloadBytes {
+		logRefused(ctx, limitDownloadBytes, MaxInlineDownloadBytes)
 		return "", ErrDownloadTooLarge
 	}
 	done, err := largebody.BeforeEncode(ctx, len(data))

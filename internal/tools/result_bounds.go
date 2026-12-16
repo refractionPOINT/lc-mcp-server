@@ -140,6 +140,7 @@ func CollectRecords[T any](ctx context.Context, maxRows int, fetch func(cursor s
 				return rows, "", err
 			}
 			if !kept {
+				logCut(ctx, limitResultBytes, MaxResultBytes, rows.Len(), rows.Bytes)
 				return rows, TruncatedMaxResultBytes, nil
 			}
 		}
@@ -150,6 +151,7 @@ func CollectRecords[T any](ctx context.Context, maxRows int, fetch func(cursor s
 		case maxRows > 0 && rows.Len() >= maxRows:
 			return rows, StoppedAtLimit, nil
 		case page.Omitted:
+			logCut(ctx, limitPageBytes, maxPageBytes, rows.Len(), rows.Bytes)
 			return rows, TruncatedMaxResultBytes, nil
 		}
 		cursor = page.NextCursor

@@ -46,6 +46,7 @@ func CollectSensors(ctx context.Context, org *lc.Organization, opts lc.ListSenso
 				return nil, false, err
 			}
 			if !ok {
+				logCut(ctx, limitSensorsBytes, MaxSensorsBytes, rows.Len(), rows.Bytes)
 				return rows, true, nil
 			}
 			kept[sid] = struct{}{}

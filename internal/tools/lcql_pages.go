@@ -110,6 +110,7 @@ func CollectLCQLRows(ctx context.Context, iter LCQLPageIterator, limit LCQLLimit
 				return out, err
 			}
 			if !kept {
+				logCut(ctx, limitResultBytes, int64(maxBytes), rows.Len(), rows.Bytes)
 				stopped = TruncatedMaxResultBytes
 				break
 			}
@@ -119,6 +120,7 @@ func CollectLCQLRows(ctx context.Context, iter LCQLPageIterator, limit LCQLLimit
 		case rows.Len() >= limit.Rows && (page.RowsOmitted || iter.HasMore()):
 			stopped = "limit"
 		case page.RowsOmitted:
+			logCut(ctx, limitPageBytes, maxPageBytes, rows.Len(), rows.Bytes)
 			stopped = TruncatedMaxResultBytes
 		}
 	}
@@ -128,6 +130,7 @@ func CollectLCQLRows(ctx context.Context, iter LCQLPageIterator, limit LCQLLimit
 	case stopped == TruncatedMaxResultBytes:
 		out.Truncated = TruncatedMaxResultBytes
 	case stopped == "limit" && limit.Default:
+		LogDefaultRowLimit(ctx, rows)
 		out.Truncated = TruncatedDefaultRowLimit
 	}
 	return out, nil

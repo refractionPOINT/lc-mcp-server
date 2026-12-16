@@ -142,7 +142,7 @@ func rawRequest(ctx context.Context, org *lc.Organization, method, path string, 
 				continue
 			}
 		}
-		return nil, &apiError{Status: status, Body: string(respBody)}
+		return nil, &apiError{Status: status, Body: largebody.ErrorText(respBody)}
 	}
 	return nil, &apiError{Status: http.StatusUnauthorized, Body: "authorization refresh did not resolve the request"}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,7 +153,7 @@ func TestReadUpTo(t *testing.T) {
 		require.Equal(t, c.want, n, "%+v", c)
 	}
 
-	t.Run("one larger than sharedBytes at a time", func(t *testing.T) {
+	t.Run("with a limit above sharedBytes, one larger than MaxBytes at a time", func(t *testing.T) {
 		previous := oversize
 		oversize = newGate()
 		oversize.maxWait = 20 * time.Millisecond
@@ -162,12 +163,35 @@ func TestReadUpTo(t *testing.T) {
 		require.NoError(t, err)
 		_, _, err = read(sharedBytes+5, sharedBytes*2)
 		require.ErrorIs(t, err, ErrBusy)
-		_, _, err = read(sharedBytes, sharedBytes*2)
+		_, _, err = read(MaxBytes, sharedBytes*2)
 		require.NoError(t, err, "one that is not does not wait")
 		release()
 		_, release, err = read(sharedBytes+5, sharedBytes*2)
 		require.NoError(t, err)
 		release()
+	})
+
+	t.Run("the ones that wait leave room for the one that reads", func(t *testing.T) {
+		previous := oversize
+		oversize = newGate() // with the wait of production
+		defer func() { oversize = previous }()
+		oversize.slot <- struct{}{} // until all of them wait
+		wg, waiting := sync.WaitGroup{}, sync.WaitGroup{}
+		for range 20 {
+			waiting.Add(1)
+			wg.Go(func() {
+				body := &zeroReader{n: 40 << 20, passed: sync.OnceFunc(waiting.Done)}
+				raw, release, err := ReadUpTo(context.Background(), body, 160<<20)
+				if assert.NoError(t, err) {
+					assert.Len(t, raw, 40<<20)
+				}
+				release()
+			})
+		}
+		waiting.Wait()
+		time.Sleep(200 * time.Millisecond) // what they read before they wait, they have read
+		<-oversize.slot
+		wg.Wait()
 	})
 
 	t.Run("a failed read lets the next one in", func(t *testing.T) {
@@ -178,6 +202,25 @@ func TestReadUpTo(t *testing.T) {
 		require.ErrorContains(t, err, "cut")
 		require.Empty(t, oversize.slot)
 	})
+}
+
+// zeroReader reads as 40 MiB of zero bytes, n of them left. It calls passed when
+// more than MaxBytes are read.
+type zeroReader struct {
+	n      int
+	passed func()
+}
+
+func (r *zeroReader) Read(p []byte) (int, error) {
+	if r.n == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.n)
+	r.n -= n
+	if 40<<20-r.n > MaxBytes {
+		r.passed()
+	}
+	return n, nil
 }
 
 // cutReader fails after n bytes.

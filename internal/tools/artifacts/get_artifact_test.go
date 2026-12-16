@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -32,7 +33,8 @@ func TestMain(m *testing.M) {
 }
 
 // serveArtifact serves one artifact of size bytes, as a download of its own.
-func serveArtifact(t *testing.T, size int) {
+func serveArtifact(t *testing.T, size int) *atomic.Int64 {
+	served := &atomic.Int64{}
 	chunk := bytes.Repeat([]byte("a"), 1<<20)
 	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/insight/"+artifactTestOID+"/artifacts/originals/") {
@@ -41,11 +43,14 @@ func serveArtifact(t *testing.T, size int) {
 		}
 		assert.Equal(t, "/download", r.URL.Path)
 		for left := size; left > 0; left -= len(chunk) {
-			if _, err := w.Write(chunk[:min(left, len(chunk))]); err != nil {
+			n, err := w.Write(chunk[:min(left, len(chunk))])
+			served.Add(int64(n))
+			if err != nil {
 				return
 			}
 		}
 	})
+	return served
 }
 
 func getArtifact(ctx context.Context) (*mcp.CallToolResult, error) {
@@ -77,12 +82,13 @@ func TestGetArtifactMemory(t *testing.T) {
 		{15 << 20, false},
 	} {
 		t.Run(fmt.Sprintf("%d MiB", c.size>>20), func(t *testing.T) {
-			serveArtifact(t, c.size)
+			served := serveArtifact(t, c.size)
 			answers, failed, peak := fakeAPI.CallAtOnce(t, artifactTestOID, testutil.CallsPerInstance, getArtifact)
 			assert.Less(t, peak, uint64(testutil.InstanceBudget))
 			for i, answer := range answers {
 				require.Equal(t, c.refused, failed[i], answer[:min(len(answer), 300)])
 				if c.refused {
+					assert.Less(t, served.Load(), int64(testutil.CallsPerInstance*2*tools.MaxInlineDownloadBytes), "reading stops at the limit")
 					assert.Contains(t, answer, "above the 25 MiB limit for inline retrieval")
 					assert.Contains(t, answer, "get_url_only")
 				}
