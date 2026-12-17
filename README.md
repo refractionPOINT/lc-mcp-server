@@ -236,7 +236,7 @@ Scopes are hierarchical (`admin` > `write` > `read`), and a token granted no sco
 
 ### Tool annotations
 
-Every tool lists explicit `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values. They come from one table, `internal/tools/annotations_table.go`, which overrides whatever a tool declares and is the source the scope policy reads. A new tool must add an entry (a test fails otherwise). `readOnlyHint` is true only for tools that change nothing; `destructiveHint` is true for deletes, overwrites, revocations and anything that can disrupt (false for additive writes, and always false for read-only tools); `openWorldHint` is true only when the call itself reaches beyond the organization (tasks an endpoint, creates or changes an output, or actively calls a third-party system).
+Every tool has a `title`, derived from its name in `internal/tools/titles.go`. Every tool lists explicit `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values. They come from one table, `internal/tools/annotations_table.go`, which overrides whatever a tool declares and is the source the scope policy reads. A new tool must add an entry (a test fails otherwise). `readOnlyHint` is true only for tools that change nothing; `destructiveHint` is true for deletes, overwrites, revocations and anything that can disrupt (false for additive writes, and always false for read-only tools); `openWorldHint` is true only when the call itself reaches beyond the organization (tasks an endpoint, creates or changes an output, or actively calls a third-party system).
 
 ### Optional Configuration
 
