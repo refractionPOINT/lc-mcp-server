@@ -46,6 +46,7 @@ func TestTitleFor(t *testing.T) {
 		"cloudsec_code_sbom":      "Code Security: SBOM",
 		"mailsec_get_message_eml": "Email Security: Get Message EML",
 		"lc_call_tool":            "Call a LimaCharlie Tool",
+		"by_name":                 "By Name",
 	} {
 		assert.Equal(t, want, tools.TitleFor(name))
 	}

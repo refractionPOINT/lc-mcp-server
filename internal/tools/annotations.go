@@ -96,12 +96,15 @@ func withAnnotations(tool mcp.Tool, name string) mcp.Tool {
 	tool.Annotations.DestructiveHint = &des
 	tool.Annotations.IdempotentHint = &idem
 	tool.Annotations.OpenWorldHint = &open
-	if tool.Annotations.Title == "" {
-		tool.Annotations.Title = TitleFor(name)
-	}
+	// A title the tool declares wins, whichever field it used, and both fields
+	// always agree: clients differ in which one they show.
 	if tool.Title == "" {
 		tool.Title = tool.Annotations.Title
 	}
+	if tool.Title == "" {
+		tool.Title = TitleFor(name)
+	}
+	tool.Annotations.Title = tool.Title
 	return tool
 }
 
