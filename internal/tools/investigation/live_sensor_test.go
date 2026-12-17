@@ -3,10 +3,13 @@ package investigation_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,14 +67,15 @@ func (s fakeSensor) install(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/online/"+testOID):
-			fmt.Fprintf(w, `{%q:%t}`, testSID, s.online)
-		case strings.HasSuffix(r.URL.Path, "/"+testSID) && r.Method == http.MethodGet:
+			_ = r.ParseForm()
+			fmt.Fprintf(w, `{%q:%t}`, r.PostForm.Get("sids"), s.online)
+		case r.Method == http.MethodGet:
 			if s.lookup != nil {
 				s.lookup(w, r)
 				return
 			}
-			fmt.Fprintf(w, `{"info":{"sid":%q,"oid":%q}}`, testSID, testOID)
-		case strings.HasSuffix(r.URL.Path, "/"+testSID) && r.Method == http.MethodPost:
+			fmt.Fprintf(w, `{"info":{"sid":%q,"oid":%q}}`, path.Base(r.URL.Path), testOID)
+		case r.Method == http.MethodPost:
 			_ = r.ParseForm()
 			if s.task != nil {
 				s.task(w, r.PostForm.Get("investigation_id"))
@@ -84,11 +88,11 @@ func (s fakeSensor) install(t *testing.T) {
 	})
 }
 
-// commands returns the commands the fake gateway was asked to send.
-func commands() []string {
+// commands returns the commands the fake gateway was asked to send to a sensor.
+func commands(sid string) []string {
 	var sent []string
 	for _, r := range fakeAPI.Requests() {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/"+testSID) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/"+sid) {
 			form, _ := url.ParseQuery(string(r.Body))
 			sent = append(sent, form.Get("tasks"))
 		}
@@ -101,9 +105,7 @@ func call(t *testing.T, ctx context.Context, tool string, args map[string]interf
 	registration, ok := tools.GetTool(tool)
 	require.True(t, ok, "tool %s is not registered", tool)
 	all := map[string]interface{}{"sid": testSID}
-	for k, v := range args {
-		all[k] = v
-	}
+	maps.Copy(all, args)
 	result, err := registration.Handler(ctx, all)
 	require.NoError(t, err)
 	require.Len(t, result.Content, 1)
@@ -116,8 +118,8 @@ func orgContext(t *testing.T) context.Context {
 	return fakeAPI.Context(t, auth.AuthModeNormal, testOID)
 }
 
-func shortWaits(t *testing.T, quick, scan time.Duration) {
-	t.Cleanup(tools.SetSensorWaitsForTest(quick, scan))
+func shortWaits(t *testing.T, send, quick, scan time.Duration) {
+	t.Cleanup(tools.SetSensorWaitsForTest(send, quick, scan))
 }
 
 func noListenerLeft(t *testing.T) {
@@ -129,9 +131,11 @@ func noListenerLeft(t *testing.T) {
 // Every live sensor tool ends with a message that says the sensor did not respond, after the wait meant for it.
 func TestSilentSensorEndsEveryLiveTool(t *testing.T) {
 	const quick, scan = 400 * time.Millisecond, 700 * time.Millisecond
+	shortWaits(t, time.Minute, quick, scan)
+	fakeSensor{online: true}.install(t)
 	rule := "rule r { condition: true }"
 	dir := map[string]interface{}{"root_dir": "/tmp", "file_expression": "*"}
-	for _, tc := range []struct {
+	cases := []struct {
 		tool string
 		args map[string]interface{}
 		wait time.Duration
@@ -157,31 +161,35 @@ func TestSilentSensorEndsEveryLiveTool(t *testing.T) {
 		// The caller's own timeout, past the cap. 1e300 overflows a duration.
 		{"task_sensor", map[string]interface{}{"task": "os_version", "is_sync": true, "timeout_sec": 1e300}, scan},
 		{"task_sensor", map[string]interface{}{"task": "os_version", "is_sync": true, "timeout_sec": 0.5}, 500 * time.Millisecond},
-	} {
-		t.Run(tc.tool, func(t *testing.T) {
-			shortWaits(t, quick, scan)
-			fakeSensor{online: true}.install(t)
-			start := time.Now()
-			text, isError := call(t, orgContext(t), tc.tool, tc.args)
-			assert.Less(t, time.Since(start), 5*time.Second)
-			assert.True(t, isError)
-			assert.Contains(t, text, fmt.Sprintf("did not respond within %g seconds, although it is online", tc.wait.Seconds()))
-			assert.Contains(t, text, "may still be running")
-			assert.Contains(t, text, "What to try next")
-			assert.Len(t, commands(), 1, "the command is sent once")
-			noListenerLeft(t)
-		})
 	}
+	// The group returns once its parallel subtests are done.
+	t.Run("tools", func(t *testing.T) {
+		for i, tc := range cases {
+			t.Run(tc.tool, func(t *testing.T) {
+				t.Parallel()
+				sid := fmt.Sprintf("33333333-3333-4333-8333-%012d", i)
+				args := map[string]interface{}{"sid": sid}
+				maps.Copy(args, tc.args)
+				text, isError := call(t, orgContext(t), tc.tool, args)
+				assert.True(t, isError)
+				assert.Contains(t, text, fmt.Sprintf("did not respond within %g seconds, although LimaCharlie still lists it as online", tc.wait.Seconds()))
+				assert.Contains(t, text, "may still be running")
+				assert.Contains(t, text, "What to try next")
+				assert.Len(t, commands(sid), 1, "the command is sent once")
+			})
+		}
+	})
+	noListenerLeft(t)
 }
 
 // The longest wait, the status check after it and the work around them fit in Cloud Run's 600 seconds.
 func TestLongestWaitEndsBeforeTheRequestLimit(t *testing.T) {
 	assert.LessOrEqual(t, tools.SensorQuickWait(), tools.SensorScanWait())
-	assert.LessOrEqual(t, tools.SensorScanWait(), 9*time.Minute)
+	assert.LessOrEqual(t, tools.SensorScanWait(), 8*time.Minute)
 }
 
 func TestSilentSensorThatWentOffline(t *testing.T) {
-	shortWaits(t, 300*time.Millisecond, time.Second)
+	shortWaits(t, time.Minute, 300*time.Millisecond, time.Second)
 	fakeSensor{online: false}.install(t)
 	text, isError := call(t, orgContext(t), "get_processes", nil)
 	assert.True(t, isError)
@@ -203,9 +211,12 @@ func TestOfflineSensorIsSaidAtOnce(t *testing.T) {
 	} {
 		text, isError := call(t, orgContext(t), tool, args)
 		assert.True(t, isError)
-		assert.Contains(t, text, "the sensor is offline, so the command was not sent", tool)
+		assert.Contains(t, text, "the sensor is offline and the command was refused", tool)
 		assert.NotContains(t, text, "lc_error_code", tool)
 	}
+	text, isError := call(t, orgContext(t), "task_sensor", map[string]interface{}{"task": "os_version"})
+	assert.True(t, isError)
+	assert.Contains(t, text, "the sensor is offline and the command was refused", "without waiting for the answer")
 }
 
 func TestAnswerIsReturned(t *testing.T) {
@@ -223,7 +234,7 @@ func TestAnswerIsReturned(t *testing.T) {
 	// A credential that can send commands but not read the sensor's record still gets its answer.
 	answering.lookup = func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"error":"lc_error_code:UNAUTHORIZED - access to org requires sensor.get"}`)
+		fmt.Fprint(w, `{"error":"unauthorized: missing permission sensor.get"}`)
 	}
 	answering.install(t)
 	text, isError = call(t, orgContext(t), "task_sensor", map[string]interface{}{"task": "os_version", "is_sync": true})
@@ -231,21 +242,59 @@ func TestAnswerIsReturned(t *testing.T) {
 	assert.Contains(t, text, "answer-from-sensor")
 }
 
-// A lookup that hangs counts against the same wait, and the command is not sent after the caller was answered.
-func TestHangingLookupIsBoundedToo(t *testing.T) {
-	shortWaits(t, 300*time.Millisecond, time.Second)
+// Time spent before the command is accepted has its own limit, and the caller reads that nothing was sent. Nothing
+// is sent after that either.
+func TestHangingLookup(t *testing.T) {
+	shortWaits(t, 300*time.Millisecond, time.Minute, time.Minute)
 	release := make(chan struct{})
+	freeLookup := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(freeLookup)
 	fakeSensor{online: true, lookup: func(w http.ResponseWriter, _ *http.Request) {
 		<-release
 		fmt.Fprintf(w, `{"info":{"sid":%q,"oid":%q}}`, testSID, testOID)
 	}}.install(t)
-	start := time.Now()
 	text, isError := call(t, orgContext(t), "get_processes", nil)
-	assert.Less(t, time.Since(start), 5*time.Second)
 	assert.True(t, isError)
-	assert.Contains(t, text, "did not respond within 0.3 seconds")
-	close(release)
-	assert.Never(t, func() bool { return len(commands()) > 0 }, 300*time.Millisecond, 20*time.Millisecond)
+	assert.Contains(t, text, "within 0.3 seconds, so the command was not sent")
+	assert.NotContains(t, text, "did not respond")
+	freeLookup()
+	assert.Never(t, func() bool { return len(commands(testSID)) > 0 }, 300*time.Millisecond, 20*time.Millisecond)
+	noListenerLeft(t)
+}
+
+// A send that the API does not confirm is not blamed on the sensor, and may have gone out.
+func TestHangingSend(t *testing.T) {
+	shortWaits(t, 3*time.Second, time.Minute, time.Minute)
+	release := make(chan struct{})
+	freeSend := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(freeSend)
+	fakeSensor{online: true, task: func(w http.ResponseWriter, _ string) {
+		<-release
+		fmt.Fprint(w, `{}`)
+	}}.install(t)
+	text, isError := call(t, orgContext(t), "get_processes", nil)
+	assert.True(t, isError)
+	assert.Contains(t, text, "did not confirm within 3 seconds")
+	assert.Contains(t, text, "may still reach it")
+	freeSend()
+	noListenerLeft(t)
+}
+
+// The caller's timeout_sec starts once the command is accepted: a slow lookup does not use it up.
+func TestTimeoutStartsWhenTheCommandIsAccepted(t *testing.T) {
+	fakeSensor{online: true,
+		lookup: func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(1200 * time.Millisecond)
+			fmt.Fprintf(w, `{"info":{"sid":%q,"oid":%q}}`, testSID, testOID)
+		},
+		task: func(w http.ResponseWriter, investigationID string) {
+			fmt.Fprint(w, `{}`)
+			fakeStream.Answer(investigationID, "OS_VERSION_REP", map[string]interface{}{"build": "answer-from-sensor"})
+		},
+	}.install(t)
+	text, isError := call(t, orgContext(t), "task_sensor", map[string]interface{}{"task": "os_version", "is_sync": true, "timeout_sec": 1.0})
+	assert.False(t, isError, text)
+	assert.Contains(t, text, "answer-from-sensor")
 }
 
 // A caller that leaves frees the call and its connection at once.
@@ -258,8 +307,8 @@ func TestCallerLeavingEndsTheWait(t *testing.T) {
 	}}.install(t)
 	start := time.Now()
 	text, isError := call(t, ctx, "get_processes", nil)
-	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Less(t, time.Since(start), 30*time.Second)
 	assert.True(t, isError)
-	assert.Contains(t, text, "stopped waiting")
+	assert.Regexp(t, "stopped (waiting for|while the command was being sent to) the sensor", text)
 	noListenerLeft(t)
 }

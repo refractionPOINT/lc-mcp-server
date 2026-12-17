@@ -88,7 +88,7 @@ func RegisterTaskSensor() {
 
 			sensor := org.GetSensor(sid)
 			if err := sensor.Task(task); err != nil {
-				return tools.ErrorResultf("failed to task sensor: %v", err), nil
+				return tools.ErrorResultf("failed to task sensor: %v", tools.SensorTaskError(err)), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{
