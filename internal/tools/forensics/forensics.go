@@ -29,11 +29,25 @@ func init() {
 	RegisterGetHistoricEvents()
 }
 
-// Note: getOrganization and getSensor are defined in common.go
-
 // sendSensorCommand sends a command to a sensor and returns the response
 func sendSensorCommand(ctx context.Context, sid string, command string, params map[string]interface{}) (interface{}, error) {
 	return sendSensorCommandWithPositional(ctx, sid, command, nil, params)
+}
+
+// scanCommands read through files or memory, which takes minutes on a large directory or process. The others
+// answer within seconds on a healthy sensor.
+var scanCommands = map[string]bool{
+	"dir_find_hash":   true,
+	"mem_find_string": true,
+	"mem_strings":     true,
+	"yara_scan":       true,
+}
+
+func sensorCommandWait(command string) time.Duration {
+	if scanCommands[command] {
+		return tools.SensorScanWait()
+	}
+	return tools.SensorQuickWait()
 }
 
 // sendSensorCommandWithPositional sends a command with positional arguments to a sensor
@@ -42,34 +56,15 @@ func sendSensorCommandWithPositional(ctx context.Context, sid string, command st
 	// they carry the command name and flag names only, never the values (a
 	// mem_find_string search string, a path, a pid...).
 	logger := slog.Default()
-	requestID := auth.GetRequestID(ctx)
 	logAttrs := func(extra ...any) []any {
-		attrs := append([]any{"request_id", requestID, "sensor_id", sid}, sensorCommandLogAttrs(command, positionalArgs, flagParams)...)
+		attrs := append([]any{"request_id", auth.GetRequestID(ctx), "sensor_id", sid}, sensorCommandLogAttrs(command, positionalArgs, flagParams)...)
 		return append(attrs, extra...)
 	}
 	logger.Info("Sending sensor command", logAttrs()...)
 
-	sensor, cleanup, err := getSensor(ctx, sid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get sensor: %w", err)
-	}
-	defer cleanup() // Ensure Spout is shut down when request completes
-
-	cmdStr := buildCommandString(command, positionalArgs, flagParams)
 	startTime := time.Now()
-
-	// Log that we're about to enter SimpleRequest (which may block for a long time)
-	// With SDK logging enabled, we'll see internal logs from MakeInteractive, Spout, etc.
-	logger.Debug("Entering SimpleRequest", "request_id", requestID, "timeout", "10m")
-
-	// Use SimpleRequest with a 10-minute timeout to support long-running sensor commands
-	result, err := sensor.SimpleRequest(cmdStr, lc.SimpleRequestOptions{
-		Timeout: 10 * time.Minute,
-	})
-
+	result, err := tools.RunSensorCommand(ctx, sid, buildCommandString(command, positionalArgs, flagParams), sensorCommandWait(command))
 	duration := time.Since(startTime)
-	logger.Debug("Exited SimpleRequest", "request_id", requestID, "duration_ms", duration.Milliseconds(), "success", err == nil)
-
 	if err != nil {
 		logger.Info("Sensor command failed", logAttrs("duration_ms", duration.Milliseconds(), "error", err.Error())...)
 		return nil, fmt.Errorf("sensor command failed: %w", err)
