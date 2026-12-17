@@ -83,7 +83,7 @@ func AnnotationFor(toolName string) (Annotation, bool) {
 	return a, ok
 }
 
-// withAnnotations returns tool with the hints from its table entry applied.
+// withAnnotations returns tool with its title and the hints from its table entry applied.
 // Tools without an entry (test doubles) are returned unchanged. The pointers
 // are freshly allocated so the tool's own annotation values are never mutated.
 func withAnnotations(tool mcp.Tool, name string) mcp.Tool {
@@ -96,6 +96,15 @@ func withAnnotations(tool mcp.Tool, name string) mcp.Tool {
 	tool.Annotations.DestructiveHint = &des
 	tool.Annotations.IdempotentHint = &idem
 	tool.Annotations.OpenWorldHint = &open
+	// A title the tool declares wins, whichever field it used, and both fields
+	// always agree: clients differ in which one they show.
+	if tool.Title == "" {
+		tool.Title = tool.Annotations.Title
+	}
+	if tool.Title == "" {
+		tool.Title = TitleFor(name)
+	}
+	tool.Annotations.Title = tool.Title
 	return tool
 }
 
