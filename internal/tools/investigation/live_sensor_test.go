@@ -10,10 +10,12 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/forensics"
@@ -375,9 +377,12 @@ func TestRefusedBeforeSending(t *testing.T) {
 		status int
 		body   string
 	}{
-		"parsing":    {http.StatusBadRequest, `{"data":{},"error":"lc_error_code:TASK_PARSING_FAILED - lc_error_code:INVALID_REGISTRY_PATH","retry":false}`},
-		"rate limit": {http.StatusBadRequest, `{"data":{},"error":"lc_error_code:TASKS_RATE_LIMIT","retry":true}`},
-		"permission": {http.StatusUnauthorized, `{"error":"unauthorized: missing permission sensor.task"}`},
+		"parsing":          {http.StatusBadRequest, `{"data":{},"error":"lc_error_code:TASK_PARSING_FAILED - lc_error_code:INVALID_REGISTRY_PATH","retry":false}`},
+		"rate limit":       {http.StatusBadRequest, `{"data":{},"error":"lc_error_code:TASKS_RATE_LIMIT","retry":true}`},
+		"permission":       {http.StatusUnauthorized, `{"error":"unauthorized: missing permission sensor.task"}`},
+		"forbidden":        {http.StatusForbidden, `{"error":"forbidden"}`},
+		"too many":         {http.StatusTooManyRequests, `{"error":"too many requests"}`},
+		"401 from tasking": {http.StatusUnauthorized, `{"error":"lc_error_code:PERMISSION_DENIED"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakeSensor{online: true, task: func(w http.ResponseWriter, _ string) {
@@ -389,6 +394,56 @@ func TestRefusedBeforeSending(t *testing.T) {
 			assert.Contains(t, text, "the command was refused and not sent")
 			assert.NotContains(t, text, "did not respond")
 			assert.Len(t, commands(testSID), 1)
+		})
+	}
+}
+
+// posts returns the commands sent to a sensor as the fake gateway received them.
+func posts(sid string) []testutil.RecordedRequest {
+	var sent []testutil.RecordedRequest
+	for _, r := range fakeAPI.Requests() {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/"+sid) {
+			sent = append(sent, r)
+		}
+	}
+	return sent
+}
+
+// A gateway 401 is answered before anything is forwarded, so the command is sent again once, with a fresh token
+// and the same idempotency key. A second 401 is a refusal.
+func TestResendAfterGateway401(t *testing.T) {
+	t.Cleanup(tools.SetExtensionJWTRefreshForTest(func(*lc.Organization) string { return "fresh-token" }))
+	for name, secondAnswer := range map[string]struct {
+		status int
+		text   string
+	}{
+		"accepted":      {http.StatusOK, ""},
+		"refused again": {http.StatusUnauthorized, "the command was refused and not sent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var n atomic.Int32
+			fakeSensor{online: true, task: func(w http.ResponseWriter, _ string) {
+				if n.Add(1) == 1 {
+					w.WriteHeader(http.StatusUnauthorized)
+					fmt.Fprint(w, `{"error":"unauthorized: token expired"}`)
+					return
+				}
+				w.WriteHeader(secondAnswer.status)
+				fmt.Fprint(w, `{"error":"unauthorized"}`)
+			}}.install(t)
+			text, isError := call(t, orgContext(t), "task_sensor", map[string]interface{}{"task": "os_isolate_network"})
+			if secondAnswer.text == "" {
+				assert.False(t, isError, text)
+			} else {
+				assert.True(t, isError)
+				assert.Contains(t, text, secondAnswer.text)
+			}
+			sent := posts(testSID)
+			require.Len(t, sent, 2)
+			assert.Equal(t, "Bearer fresh-token", sent[1].Header.Get("Authorization"))
+			key := sent[0].Header.Get("x-idempotent-key")
+			assert.NotEmpty(t, key)
+			assert.Equal(t, key, sent[1].Header.Get("x-idempotent-key"))
 		})
 	}
 }

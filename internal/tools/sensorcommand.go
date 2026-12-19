@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -23,7 +24,7 @@ import (
 // together (send, scan and status check) must end well before that, or the caller never reads why the call failed.
 var (
 	// sensorSendWait is for everything up to the command being accepted: the sensor lookup, the connection its
-	// answer comes back on, and the send. It leaves the SDK room for its retries of a rate limit (40 seconds).
+	// answer comes back on, and the send, which is never retried (SendSensorTask).
 	sensorSendWait = time.Minute
 	// sensorQuickWait is for the answer to a command that reads what the sensor has at hand: processes,
 	// connections, services, a registry key, a directory listing. Answers take a few seconds, and 89 seconds at the
@@ -108,7 +109,7 @@ func SendSensorTask(ctx context.Context, org *lc.Organization, sid, command, inv
 	if jwt == "" {
 		jwt = refreshExtensionJWT(org)
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; ; attempt++ {
 		r, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(body))
 		if err != nil {
 			return fmt.Errorf("failed to build the request, so the command was not sent: %w", err)
@@ -139,18 +140,35 @@ func SendSensorTask(ctx context.Context, org *lc.Organization, sid, command, inv
 		}
 		return taskRefusal(status, raw)
 	}
-	return errors.New("authentication refresh failed, so the command was not sent")
+}
+
+// taskErrorText is the gateway's answer as the caller reads it: cut to maxTaskErrorBytes on a character boundary,
+// and an HTML error page (from a front end) named rather than quoted.
+func taskErrorText(status int, raw []byte) string {
+	text := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(text, "<") {
+		return fmt.Sprintf("an error page: %s", http.StatusText(status))
+	}
+	if len(text) > maxTaskErrorBytes {
+		cut := maxTaskErrorBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "…"
+	}
+	return text
 }
 
 // taskRefusal is the error for a send the gateway answered with a status outside 2xx.
 func taskRefusal(status int, raw []byte) error {
-	text := strings.TrimSpace(string(raw))
-	if len(text) > maxTaskErrorBytes {
-		text = text[:maxTaskErrorBytes] + "…"
-	}
+	text := taskErrorText(status, raw)
 	switch {
 	case strings.Contains(text, sensorOfflineCode):
 		return errSensorOffline
+	// The tasking service sets these only after the task was sealed and may have been written to the sensor; a
+	// refusal code quoted inside one of them must not turn it into "not sent".
+	case strings.Contains(text, "TASK_SENDING_FAILED") || strings.Contains(text, "TASK_DELIVERY_IN_PROGRESS"):
+		return fmt.Errorf("%w (%d: %s)", errTaskOutcomeUnknown, status, text)
 	// The gateway's own limit, applied before it forwards anything.
 	case status == http.StatusTooManyRequests:
 		return fmt.Errorf("the command was refused and not sent: too many requests. Try again in a minute (%s)", text)

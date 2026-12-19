@@ -293,22 +293,22 @@ var toolAnnotations = map[string]Annotation{
 	"request_feedback_approval": destroy().Open(), // ext-feedback request_simple_approval sends an irreversible Slack/email/Teams message; reply triggers case/playbook/AI agent
 	"request_feedback_question": destroy().Open(), // ext-feedback request_question sends an irreversible Slack/email/Teams message; reply triggers case/playbook/AI agent
 	// --- forensics ---
-	"dir_find_hash":       read().Open(), // sendSensorCommand -> sensor.SimpleRequest('dir_find_hash') live introspection on endpoint; no state change; tasks real sensor
-	"dir_list":            read().Open(), // sendSensorCommand -> sensor.SimpleRequest('dir_list') live introspection on endpoint; no state change; tasks real sensor
-	"find_strings":        read().Open(), // sendSensorCommand -> sensor.SimpleRequest('mem_find_string') live introspection on endpoint; no state change; tasks real sensor
-	"get_autoruns":        read().Open(), // sendSensorCommand -> sensor.SimpleRequest('os_autoruns') live introspection on endpoint; no state change; tasks real sensor
-	"get_drivers":         read().Open(), // sendSensorCommand -> sensor.SimpleRequest('os_drivers') live introspection on endpoint; no state change; tasks real sensor
+	"dir_find_hash":       read().Open(), // RunSensorCommand('dir_find_hash') live introspection on endpoint; no state change; tasks real sensor
+	"dir_list":            read().Open(), // RunSensorCommand('dir_list') live introspection on endpoint; no state change; tasks real sensor
+	"find_strings":        read().Open(), // RunSensorCommand('mem_find_string') live introspection on endpoint; no state change; tasks real sensor
+	"get_autoruns":        read().Open(), // RunSensorCommand('os_autoruns') live introspection on endpoint; no state change; tasks real sensor
+	"get_drivers":         read().Open(), // RunSensorCommand('os_drivers') live introspection on endpoint; no state change; tasks real sensor
 	"get_historic_events": read(),        // org.GetHistoricEvents paginated GET of insight/{oid}/{sid} (retention store); does not task sensor
-	"get_packages":        read().Open(), // sendSensorCommand -> sensor.SimpleRequest('os_packages') live introspection on endpoint; no state change; tasks real sensor
-	"get_process_modules": read().Open(), // sendSensorCommand -> sensor.SimpleRequest('os_processes --pid') live introspection on endpoint; no state change; tasks real sensor
-	"get_process_strings": read().Open(), // sendSensorCommand -> sensor.SimpleRequest('mem_strings') live introspection on endpoint; no state change; tasks real sensor
-	"get_registry_keys":   read().Open(), // sendSensorCommand -> sensor.SimpleRequest('reg_list') live introspection on endpoint; no state change; tasks real sensor
-	"get_services":        read().Open(), // sendSensorCommand -> sensor.SimpleRequest('os_services') live introspection on endpoint; no state change; tasks real sensor
-	"get_users":           read().Open(), // sendSensorCommand -> sensor.SimpleRequest('os_users') live introspection on endpoint; no state change; tasks real sensor
-	"yara_scan_directory": read().Open(), // sendSensorCommand -> sensor.SimpleRequest('yara_scan --root-dir') live introspection on endpoint; no state change; tasks real sensor
-	"yara_scan_file":      read().Open(), // sendSensorCommand -> sensor.SimpleRequest('yara_scan (file path)') live introspection on endpoint; no state change; tasks real sensor
-	"yara_scan_memory":    read().Open(), // sendSensorCommand -> sensor.SimpleRequest('yara_scan --processExpr') live introspection on endpoint; no state change; tasks real sensor
-	"yara_scan_process":   read().Open(), // sendSensorCommand -> sensor.SimpleRequest('yara_scan --pid') live introspection on endpoint; no state change; tasks real sensor
+	"get_packages":        read().Open(), // RunSensorCommand('os_packages') live introspection on endpoint; no state change; tasks real sensor
+	"get_process_modules": read().Open(), // RunSensorCommand('os_processes --pid') live introspection on endpoint; no state change; tasks real sensor
+	"get_process_strings": read().Open(), // RunSensorCommand('mem_strings') live introspection on endpoint; no state change; tasks real sensor
+	"get_registry_keys":   read().Open(), // RunSensorCommand('reg_list') live introspection on endpoint; no state change; tasks real sensor
+	"get_services":        read().Open(), // RunSensorCommand('os_services') live introspection on endpoint; no state change; tasks real sensor
+	"get_users":           read().Open(), // RunSensorCommand('os_users') live introspection on endpoint; no state change; tasks real sensor
+	"yara_scan_directory": read().Open(), // RunSensorCommand('yara_scan --root-dir') live introspection on endpoint; no state change; tasks real sensor
+	"yara_scan_file":      read().Open(), // RunSensorCommand('yara_scan (file path)') live introspection on endpoint; no state change; tasks real sensor
+	"yara_scan_memory":    read().Open(), // RunSensorCommand('yara_scan --processExpr') live introspection on endpoint; no state change; tasks real sensor
+	"yara_scan_process":   read().Open(), // RunSensorCommand('yara_scan --pid') live introspection on endpoint; no state change; tasks real sensor
 	// --- historical ---
 	"analyze_lcql_query":            read(), // Read of LC historical data via ValidateAndEstimateLCQLQuery (no execution)
 	"batch_search_iocs":             read(), // Read of LC historical data via insight/{oid}/objects POST used as batch search
@@ -503,7 +503,7 @@ var toolAnnotations = map[string]Annotation{
 	"remove_tag":                    destroy().Idem(),        // sensor.RemoveTag DELETE {sid}/tags; removes tag (can change D&R/selector targeting); idempotent
 	"seal_sensor":                   write().Idem().Open(),   // sensor.Seal POST {sid}/seal: tamper-protection, blocks uninstall/config change; state-set; reversible via unseal
 	"show_velociraptor_artifact":    read().Open(),           // ext-velociraptor show downloads an external artifact ZIP from the internet; changes nothing
-	"task_sensor":                   destroy().Open(),        // sensor.Task / SimpleRequest sends arbitrary command (e.g. run --shell-command) to endpoint; each call sends a new task
+	"task_sensor":                   destroy().Open(),        // SendSensorTask / RunSensorCommand sends arbitrary command (e.g. run --shell-command) to endpoint; each call sends a new task
 	"unseal_sensor":                 destroy().Idem().Open(), // sensor.Unseal DELETE {sid}/seal removes tamper protection (access/safeguard revocation); state-set idempotent
 	// --- rules ---
 	"delete_dr_general_rule":      destroy().Idem(), // Deletes a named org config record via org.DRRuleDelete(general ns); delete-by-name is idempotent, LC-internal only
