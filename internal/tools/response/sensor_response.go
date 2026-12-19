@@ -69,7 +69,7 @@ func RegisterTaskSensor() {
 				timeoutSec, _ := args["timeout_sec"].(float64)
 				resp, err := tools.RunSensorCommand(ctx, sid, task, syncTaskWait(timeoutSec))
 				if err != nil {
-					return tools.ErrorResultf("failed to task sensor (sync): %v", err), nil
+					return tools.ErrorResultf("%v", err), nil
 				}
 
 				return tools.SuccessResult(map[string]interface{}{
@@ -86,9 +86,10 @@ func RegisterTaskSensor() {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
 
-			sensor := org.GetSensor(sid)
-			if err := sensor.Task(task); err != nil {
-				return tools.ErrorResultf("failed to task sensor: %v", tools.SensorTaskError(err)), nil
+			sendCtx, cancel := context.WithTimeout(ctx, tools.SensorSendWait())
+			defer cancel()
+			if err := tools.SendSensorTask(sendCtx, org, sid, task, ""); err != nil {
+				return tools.ErrorResultf("%v", err), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{

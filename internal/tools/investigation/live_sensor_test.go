@@ -185,7 +185,8 @@ func TestSilentSensorEndsEveryLiveTool(t *testing.T) {
 // The longest wait, the status check after it and the work around them fit in Cloud Run's 600 seconds.
 func TestLongestWaitEndsBeforeTheRequestLimit(t *testing.T) {
 	assert.LessOrEqual(t, tools.SensorQuickWait(), tools.SensorScanWait())
-	assert.LessOrEqual(t, tools.SensorScanWait(), 8*time.Minute)
+	longest := tools.SensorSendWait() + tools.SensorScanWait() + tools.SensorStatusWait()
+	assert.LessOrEqual(t, longest, 570*time.Second, "keep 30 seconds for the rest of the request")
 }
 
 func TestSilentSensorThatWentOffline(t *testing.T) {
@@ -307,8 +308,87 @@ func TestCallerLeavingEndsTheWait(t *testing.T) {
 	}}.install(t)
 	start := time.Now()
 	text, isError := call(t, ctx, "get_processes", nil)
-	assert.Less(t, time.Since(start), 30*time.Second)
+	assert.Less(t, time.Since(start), 5*time.Second)
 	assert.True(t, isError)
 	assert.Regexp(t, "stopped (waiting for|while the command was being sent to) the sensor", text)
 	noListenerLeft(t)
+}
+
+// A send that may have reached the sensor is sent once and never reported as not sent: an agent told "not sent"
+// would send it again, and could isolate a host or run a shell command twice.
+func TestSendThatMayHaveArrived(t *testing.T) {
+	gatewayTimeout := func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+		fmt.Fprint(w, `upstream request timeout`)
+	}
+	failedDelivery := func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"data":{},"error":"lc_error_code:TASK_SENDING_FAILED - context deadline exceeded","retry":true}`)
+	}
+	droppedConnection := func(w http.ResponseWriter, _ string) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+	for name, answer := range map[string]func(http.ResponseWriter, string){
+		"gateway timeout": gatewayTimeout, "failed delivery": failedDelivery, "dropped connection": droppedConnection,
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortWaits(t, time.Minute, 300*time.Millisecond, time.Second)
+			fakeSensor{online: true, task: answer}.install(t)
+			for _, args := range []map[string]interface{}{
+				{"task": "os_isolate_network", "is_sync": true},
+				{"task": "os_isolate_network"},
+			} {
+				text, isError := call(t, orgContext(t), "task_sensor", args)
+				assert.True(t, isError)
+				assert.Contains(t, text, "may have reached the sensor")
+				assert.Contains(t, text, "check whether it ran")
+				assert.NotContains(t, text, "not sent")
+				assert.NotContains(t, text, "refused")
+				assert.NotContains(t, text, "safe to try again")
+				assert.NotContains(t, text, "failed to task")
+				assert.Len(t, commands(testSID), 1, "sent once, never retried")
+				fakeSensor{online: true, task: answer}.install(t) // clears the request log
+			}
+		})
+	}
+	noListenerLeft(t)
+}
+
+// After a send that may have reached the sensor, its answer is still awaited, and returned when it comes.
+func TestAnswerAfterAnUncertainSend(t *testing.T) {
+	fakeSensor{online: true, task: func(w http.ResponseWriter, investigationID string) {
+		fakeStream.Answer(investigationID, "OS_VERSION_REP", map[string]interface{}{"build": "answer-from-sensor"})
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}}.install(t)
+	text, isError := call(t, orgContext(t), "get_os_version", nil)
+	assert.False(t, isError, text)
+	assert.Contains(t, text, "answer-from-sensor")
+	assert.Len(t, commands(testSID), 1)
+}
+
+// A command refused before anything was sent says so, and is sent once.
+func TestRefusedBeforeSending(t *testing.T) {
+	for name, refusal := range map[string]struct {
+		status int
+		body   string
+	}{
+		"parsing":    {http.StatusBadRequest, `{"data":{},"error":"lc_error_code:TASK_PARSING_FAILED - lc_error_code:INVALID_REGISTRY_PATH","retry":false}`},
+		"rate limit": {http.StatusBadRequest, `{"data":{},"error":"lc_error_code:TASKS_RATE_LIMIT","retry":true}`},
+		"permission": {http.StatusUnauthorized, `{"error":"unauthorized: missing permission sensor.task"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeSensor{online: true, task: func(w http.ResponseWriter, _ string) {
+				w.WriteHeader(refusal.status)
+				fmt.Fprint(w, refusal.body)
+			}}.install(t)
+			text, isError := call(t, orgContext(t), "task_sensor", map[string]interface{}{"task": "os_version", "is_sync": true})
+			assert.True(t, isError)
+			assert.Contains(t, text, "the command was refused and not sent")
+			assert.NotContains(t, text, "did not respond")
+			assert.Len(t, commands(testSID), 1)
+		})
+	}
 }
