@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
+	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 )
 
 // How long a live command may take.
@@ -32,6 +36,12 @@ var (
 
 // sensorStatusWait bounds the look at the sensor's status after it did not answer.
 const sensorStatusWait = 10 * time.Second
+
+// SensorSendWait is the limit on everything before a command is accepted.
+func SensorSendWait() time.Duration { return sensorSendWait }
+
+// SensorStatusWait is the limit on the look at a sensor's status after it did not answer.
+func SensorStatusWait() time.Duration { return sensorStatusWait }
 
 // SensorQuickWait is the wait for a command that answers within seconds on a healthy sensor.
 func SensorQuickWait() time.Duration { return sensorQuickWait }
@@ -58,13 +68,105 @@ const (
 	missingSensorGet = "unauthorized: missing permission sensor.get"
 )
 
-// SensorTaskError is the error for the caller when sending a command to a sensor failed with err.
-func SensorTaskError(err error) error {
-	if strings.Contains(err.Error(), sensorOfflineCode) {
-		return errors.New("the sensor is offline and the command was refused. Try again once it is back online " +
-			"(wait_sensor_online), or use reliable_tasking, which delivers a command when the sensor comes back")
+// refusedBeforeSending are the codes of the gateway and the tasking service for a command refused before anything
+// was sent to the sensor: it is malformed, over a limit, or for a sensor they do not know.
+var refusedBeforeSending = []string{
+	"INVALID_TASK_INPUT", "TASK_PARSING_FAILED", "TASKS_EMPTY", "TOO_MANY_TASKS", "TASKS_FORMAT_UNSUPPORTED",
+	"TASKS_BAD_FORMAT", "TASKS_RATE_LIMIT", "OVER_HARD_QUOTA", "OVER_SOFT_QUOTA", "EXPIRY_REQUIRED", "SENSOR_NOT_FOUND",
+	"OID_SID_MISMATCH", "MISSING_SENSOR_ID", "MISSING_ORG_ID", "sid not found in oid", "tasks required",
+}
+
+// maxTaskErrorBytes bounds the gateway's text quoted to the caller.
+const maxTaskErrorBytes = 2 << 10
+
+// errTaskOutcomeUnknown marks a send that may have reached the sensor. Telling the caller it was not sent would
+// have it send the command again, and run something like an isolation or a shell command twice.
+var errTaskOutcomeUnknown = errors.New("the command may have reached the sensor, and may run there. " +
+	"Before sending it again, check whether it ran: its answer or receipt is an event of this sensor (get_historic_events). " +
+	"Sending it again can run it twice")
+
+var errSensorOffline = errors.New("the sensor is offline and the command was refused. Try again once it is back online " +
+	"(wait_sensor_online), or use reliable_tasking, which delivers a command when the sensor comes back")
+
+// SendSensorTask sends a command to a sensor once. When it fails, its error says whether the command was refused
+// before anything was sent, or may have reached the sensor (errTaskOutcomeUnknown): only the first is safe to send
+// again. The SDK's Sensor.Task retries a gateway timeout, a server error and a lost connection, which can each come
+// after the command was sent, so it can neither send once nor say which happened.
+//
+// investigationID tags the sensor's answer; it may be empty.
+func SendSensorTask(ctx context.Context, org *lc.Organization, sid, command, investigationID string) error {
+	target := strings.TrimRight(auth.APIRoot(), "/") + "/v1/" + url.PathEscape(sid)
+	form := url.Values{"tasks": {command}}
+	if investigationID != "" {
+		form.Set("investigation_id", investigationID)
 	}
-	return fmt.Errorf("failed to send the command: %w", err)
+	body := form.Encode()
+	// The gateway uses it as the message's ID, which the tasking service stamps on the task: a sensor runs a task
+	// with a key it has seen once only. A resend below never reached the tasking service, but carries it all the same.
+	key := uuid.New().String()
+	jwt := org.GetCurrentJWT()
+	if jwt == "" {
+		jwt = refreshExtensionJWT(org)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(body))
+		if err != nil {
+			return fmt.Errorf("failed to build the request, so the command was not sent: %w", err)
+		}
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Authorization", "Bearer "+jwt)
+		r.Header.Set("User-Agent", "lc-mcp-server")
+		r.Header.Set("x-idempotent-key", key)
+		response, err := extensionHTTPClient.Do(r)
+		if err != nil {
+			return fmt.Errorf("%w (the connection failed: %v)", errTaskOutcomeUnknown, err)
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(response.Body, maxTaskErrorBytes+1))
+		response.Body.Close()
+		status := response.StatusCode
+		if status >= 200 && status <= 299 {
+			return nil
+		}
+		if readErr != nil {
+			return fmt.Errorf("%w (reading the answer failed: %v)", errTaskOutcomeUnknown, readErr)
+		}
+		// The gateway authenticates before it forwards anything.
+		if attempt == 0 && resendAfter401(status, raw) {
+			if fresh := refreshExtensionJWT(org); fresh != "" {
+				jwt = fresh
+				continue
+			}
+		}
+		return taskRefusal(status, raw)
+	}
+	return errors.New("authentication refresh failed, so the command was not sent")
+}
+
+// taskRefusal is the error for a send the gateway answered with a status outside 2xx.
+func taskRefusal(status int, raw []byte) error {
+	text := strings.TrimSpace(string(raw))
+	if len(text) > maxTaskErrorBytes {
+		text = text[:maxTaskErrorBytes] + "…"
+	}
+	switch {
+	case strings.Contains(text, sensorOfflineCode):
+		return errSensorOffline
+	// The gateway's own limit, applied before it forwards anything.
+	case status == http.StatusTooManyRequests:
+		return fmt.Errorf("the command was refused and not sent: too many requests. Try again in a minute (%s)", text)
+	// Refused before forwarding: the credential.
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Errorf("the command was refused and not sent (%d: %s)", status, text)
+	case status >= 400 && status < 500:
+		for _, code := range refusedBeforeSending {
+			if strings.Contains(text, code) {
+				return fmt.Errorf("the command was refused and not sent (%d: %s)", status, text)
+			}
+		}
+	}
+	// Anything else, a failed delivery (TASK_SENDING_FAILED) or a timeout among them, can come after the command
+	// left for the sensor.
+	return fmt.Errorf("%w (%d: %s)", errTaskOutcomeUnknown, status, text)
 }
 
 // RunSensorCommand sends one command to a sensor and returns its answer. It fails with an error written for the
@@ -77,6 +179,8 @@ func RunSensorCommand(ctx context.Context, sid, command string, wait time.Durati
 		return nil, fmt.Errorf("failed to get organization: %w", err)
 	}
 
+	// Read once: the goroutine below can outlive this call.
+	sendWait := sensorSendWait
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := &sensorCommand{accepted: make(chan struct{}), done: make(chan struct{})}
@@ -88,10 +192,10 @@ func RunSensorCommand(ctx context.Context, sid, command string, wait time.Durati
 				c.err = fmt.Errorf("internal error while running the sensor command: %v", p)
 			}
 		}()
-		c.answer, c.err = c.run(ctx, org, sid, command, wait)
+		c.answer, c.err = c.run(ctx, org, sid, command, sendWait+wait)
 	}()
 
-	sendTimer := time.NewTimer(sensorSendWait)
+	sendTimer := time.NewTimer(sendWait)
 	defer sendTimer.Stop()
 	select {
 	case <-c.done:
@@ -99,9 +203,9 @@ func RunSensorCommand(ctx context.Context, sid, command string, wait time.Durati
 	case <-c.accepted:
 	case <-sendTimer.C:
 		if c.giveUp() {
-			return nil, fmt.Errorf("could not reach the LimaCharlie API and its live stream within %g seconds, so the command was not sent to the sensor. It is safe to try again", sensorSendWait.Seconds())
+			return nil, fmt.Errorf("could not reach the LimaCharlie API and its live stream within %g seconds, so the command was not sent to the sensor. It is safe to try again", sendWait.Seconds())
 		}
-		return nil, fmt.Errorf("the LimaCharlie API did not confirm within %g seconds that it sent the command to the sensor. The command may still reach it, and sending it again can run it twice", sensorSendWait.Seconds())
+		return nil, fmt.Errorf("the LimaCharlie API did not confirm within %g seconds that it sent the command to the sensor. The command may still reach it, and sending it again can run it twice", sendWait.Seconds())
 	case <-ctx.Done():
 		if c.giveUp() {
 			return nil, stoppedBeforeSend(ctx)
@@ -115,6 +219,9 @@ func RunSensorCommand(ctx context.Context, sid, command string, wait time.Durati
 	case <-c.done:
 		return c.answer, c.err
 	case <-answerTimer.C:
+		if c.sendErr != nil {
+			return nil, fmt.Errorf("%w. No answer came within %g seconds", c.sendErr, wait.Seconds())
+		}
 		return nil, sensorSilentError(wait, sensorStatus(ctx, org, sid))
 	case <-ctx.Done():
 		return nil, stoppedWaiting(ctx)
@@ -126,7 +233,10 @@ type sensorCommand struct {
 	// claimed is set once, by run to send the command or by giveUp: a caller told that the command was not sent can
 	// count on it.
 	claimed  atomic.Bool
-	accepted chan struct{} // closed once the command is accepted
+	accepted chan struct{} // closed once the command is accepted, or may have been
+	// sendErr is set before accepted is closed when the send may have reached the sensor without the gateway saying
+	// so. The answer is still awaited: it may come.
+	sendErr error
 
 	// Set before done is closed.
 	answer interface{}
@@ -137,7 +247,8 @@ type sensorCommand struct {
 // giveUp reports whether the command was not sent, and then keeps it from being sent.
 func (c *sensorCommand) giveUp() bool { return c.claimed.CompareAndSwap(false, true) }
 
-func (c *sensorCommand) run(ctx context.Context, org *lc.Organization, sid, command string, wait time.Duration) (interface{}, error) {
+// run does the exchange. registerFor is how long the stream keeps the answer's place.
+func (c *sensorCommand) run(ctx context.Context, org *lc.Organization, sid, command string, registerFor time.Duration) (interface{}, error) {
 	// GetSensor always returns a non-nil Sensor and fetches its record inline, recording an unknown SID or an API
 	// failure in LastError. Without the permission to read the record, the send decides.
 	sensor := org.GetSensor(sid)
@@ -162,15 +273,17 @@ func (c *sensorCommand) run(ctx context.Context, org *lc.Organization, sid, comm
 	answers := lc.NewFutureResults(100)
 	defer answers.Close()
 	trackingID := investigationID + "/" + uuid.New().String()
-	stream.RegisterFutureResults(trackingID, answers, sensorSendWait+wait+time.Minute)
+	stream.RegisterFutureResults(trackingID, answers, registerFor+time.Minute)
 	// Ends the wait below when the caller is gone.
 	defer context.AfterFunc(ctx, answers.Close)()
 
 	if !c.claimed.CompareAndSwap(false, true) {
 		return nil, stoppedBeforeSend(ctx)
 	}
-	if err := sensor.Task(command, lc.TaskingOptions{InvestigationID: trackingID}); err != nil {
-		return nil, SensorTaskError(err)
+	if err := SendSensorTask(ctx, org, sensor.SID, command, trackingID); errors.Is(err, errTaskOutcomeUnknown) {
+		c.sendErr = err
+	} else if err != nil {
+		return nil, err
 	}
 	close(c.accepted)
 
