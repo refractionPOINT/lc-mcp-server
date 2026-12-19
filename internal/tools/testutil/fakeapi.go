@@ -36,6 +36,8 @@ type RecordedRequest struct {
 	// Path is the escaped request path as it went on the wire.
 	Path string
 	Body []byte
+	// Header is the request's headers as they went on the wire.
+	Header http.Header
 }
 
 // InstallFakeAPI starts the fake gateway and points this process at it via LC_API_URL.
@@ -47,7 +49,7 @@ func InstallFakeAPI() (*FakeAPI, func()) {
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
-		f.requests = append(f.requests, RecordedRequest{Method: r.Method, Path: r.URL.EscapedPath(), Body: body})
+		f.requests = append(f.requests, RecordedRequest{Method: r.Method, Path: r.URL.EscapedPath(), Body: body, Header: r.Header.Clone()})
 		h := f.handler
 		f.mu.Unlock()
 		// Handlers read the body again, so give it back.
