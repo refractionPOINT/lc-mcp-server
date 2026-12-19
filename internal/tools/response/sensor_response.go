@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
@@ -19,6 +18,18 @@ func init() {
 	RegisterUnsealSensor()
 	RegisterMassAddTag()
 	RegisterMassRemoveTag()
+}
+
+// defaultSyncTaskWait is how long a synchronous task_sensor waits when the caller does not say.
+const defaultSyncTaskWait = 30 * time.Second
+
+// syncTaskWait is the wait for a caller's timeout_sec, capped so that the call ends before the request does.
+func syncTaskWait(timeoutSec float64) time.Duration {
+	if !(timeoutSec > 0) {
+		return defaultSyncTaskWait
+	}
+	// Capped in seconds: a huge number overflows a Duration.
+	return time.Duration(min(timeoutSec, tools.SensorScanWait().Seconds()) * float64(time.Second))
 }
 
 // RegisterTaskSensor registers the task_sensor tool
@@ -39,7 +50,8 @@ func RegisterTaskSensor() {
 			mcp.WithBoolean("is_sync",
 				mcp.Description("When true, wait synchronously for the sensor's response and return it. When false/omitted, fire-and-forget.")),
 			mcp.WithNumber("timeout_sec",
-				mcp.Description("Timeout in seconds when is_sync is true (default: 30)")),
+				mcp.Description(fmt.Sprintf("How long to wait for the answer, in seconds, when is_sync is true (default: %g, capped at %g)",
+					defaultSyncTaskWait.Seconds(), tools.SensorScanWait().Seconds()))),
 			mcp.WithDestructiveHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -53,29 +65,9 @@ func RegisterTaskSensor() {
 				return tools.ErrorResult("task parameter is required"), nil
 			}
 
-			org, err := tools.GetOrganization(ctx)
-			if err != nil {
-				return tools.ErrorResultf("failed to get organization: %v", err), nil
-			}
-
-			isSync, _ := args["is_sync"].(bool)
-
-			if isSync {
-				// Synchronous tasking needs interactive mode, which the SDK keys
-				// off an investigation ID (it spins up a Spout to await the reply).
-				// Use a fresh investigation context and tear it down afterwards so
-				// the websocket/Spout is not leaked.
-				org = org.WithInvestigationID(uuid.New().String())
-				defer org.Close()
-
-				sensor := org.GetSensor(sid)
-
-				timeout := 30 * time.Second
-				if t, ok := args["timeout_sec"].(float64); ok && t > 0 {
-					timeout = time.Duration(t) * time.Second
-				}
-
-				resp, err := sensor.SimpleRequest(task, lc.SimpleRequestOptions{Timeout: timeout})
+			if isSync, _ := args["is_sync"].(bool); isSync {
+				timeoutSec, _ := args["timeout_sec"].(float64)
+				resp, err := tools.RunSensorCommand(ctx, sid, task, syncTaskWait(timeoutSec))
 				if err != nil {
 					return tools.ErrorResultf("failed to task sensor (sync): %v", err), nil
 				}
@@ -89,9 +81,14 @@ func RegisterTaskSensor() {
 				}), nil
 			}
 
+			org, err := tools.GetOrganization(ctx)
+			if err != nil {
+				return tools.ErrorResultf("failed to get organization: %v", err), nil
+			}
+
 			sensor := org.GetSensor(sid)
 			if err := sensor.Task(task); err != nil {
-				return tools.ErrorResultf("failed to task sensor: %v", err), nil
+				return tools.ErrorResultf("failed to task sensor: %v", tools.SensorTaskError(err)), nil
 			}
 
 			return tools.SuccessResult(map[string]interface{}{

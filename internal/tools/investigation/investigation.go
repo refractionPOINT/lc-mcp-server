@@ -2,11 +2,8 @@ package investigation
 
 import (
 	"context"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
-	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
@@ -38,27 +35,7 @@ func RegisterGetProcesses() {
 				return tools.ErrorResult(err.Error()), nil
 			}
 
-			// Get organization
-			org, err := tools.GetOrganization(ctx)
-			if err != nil {
-				return tools.ErrorResultf("failed to get organization: %v", err), nil
-			}
-			defer org.Close() // Ensure Spout is shut down when request completes
-
-			// Set investigation ID for interactive mode
-			org = org.WithInvestigationID(uuid.New().String())
-
-			// GetSensor always returns a non-nil Sensor and fetches its record
-			// inline, recording an unknown SID or API failure in LastError.
-			sensor := org.GetSensor(sid)
-			if sensor.LastError != nil {
-				return tools.ErrorResultf("failed to look up sensor %s: %v", sid, sensor.LastError), nil
-			}
-
-			// Use SimpleRequest to get synchronous response
-			result, err := sensor.SimpleRequest("os_processes", lc.SimpleRequestOptions{
-				Timeout: 10 * time.Minute,
-			})
+			result, err := tools.RunSensorCommand(ctx, sid, "os_processes", tools.SensorQuickWait())
 			if err != nil {
 				return tools.ErrorResultf("failed to get processes: %v", err), nil
 			}
@@ -89,28 +66,8 @@ func RegisterGetNetworkConnections() {
 				return tools.ErrorResult(err.Error()), nil
 			}
 
-			// Get organization
-			org, err := tools.GetOrganization(ctx)
-			if err != nil {
-				return tools.ErrorResultf("failed to get organization: %v", err), nil
-			}
-			defer org.Close() // Ensure Spout is shut down when request completes
-
-			// Set investigation ID for interactive mode
-			org = org.WithInvestigationID(uuid.New().String())
-
-			// GetSensor always returns a non-nil Sensor and fetches its record
-			// inline, recording an unknown SID or API failure in LastError.
-			sensor := org.GetSensor(sid)
-			if sensor.LastError != nil {
-				return tools.ErrorResultf("failed to look up sensor %s: %v", sid, sensor.LastError), nil
-			}
-
-			// Use SimpleRequest to get synchronous response
 			// Python uses "netstat" command instead of "os_network_connections"
-			result, err := sensor.SimpleRequest("netstat", lc.SimpleRequestOptions{
-				Timeout: 10 * time.Minute,
-			})
+			result, err := tools.RunSensorCommand(ctx, sid, "netstat", tools.SensorQuickWait())
 			if err != nil {
 				return tools.ErrorResultf("failed to get network connections: %v", err), nil
 			}
@@ -141,27 +98,7 @@ func RegisterGetOSVersion() {
 				return tools.ErrorResult(err.Error()), nil
 			}
 
-			// Get organization
-			org, err := tools.GetOrganization(ctx)
-			if err != nil {
-				return tools.ErrorResultf("failed to get organization: %v", err), nil
-			}
-			defer org.Close() // Ensure Spout is shut down when request completes
-
-			// Set investigation ID for interactive mode
-			org = org.WithInvestigationID(uuid.New().String())
-
-			// GetSensor always returns a non-nil Sensor and fetches its record
-			// inline, recording an unknown SID or API failure in LastError.
-			sensor := org.GetSensor(sid)
-			if sensor.LastError != nil {
-				return tools.ErrorResultf("failed to look up sensor %s: %v", sid, sensor.LastError), nil
-			}
-
-			// Use SimpleRequest to get synchronous response
-			result, err := sensor.SimpleRequest("os_version", lc.SimpleRequestOptions{
-				Timeout: 10 * time.Minute,
-			})
+			result, err := tools.RunSensorCommand(ctx, sid, "os_version", tools.SensorQuickWait())
 			if err != nil {
 				return tools.ErrorResultf("failed to get OS version: %v", err), nil
 			}
