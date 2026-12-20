@@ -1222,10 +1222,14 @@ func (reg *ToolRegistration) SkipsAIAgentPermissionCheck() bool {
 
 // Invoke runs the tool's handler.
 func (reg *ToolRegistration) Invoke(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	handle := reg.Handler
 	if reg.Tool != nil {
-		return reg.Tool.Handle(ctx, args)
+		handle = reg.Tool.Handle
 	}
-	return reg.Handler(ctx, args)
+	ctx, inv := withInvocation(ctx, reg.ToolName(), args)
+	result, err := handle(ctx, args)
+	inv.explainLimits(ctx, result)
+	return result, err
 }
 
 // aiAgentOperateDocsURL documents the ai_agent.operate permission and how to grant it.
@@ -1446,7 +1450,8 @@ func validateParameterType(name string, value interface{}, expectedType string) 
 }
 
 // CallTool is the core function for calling a registered tool by name.
-// It handles tool lookup, parameter validation, OID switching, and GCS wrapping.
+// It handles tool lookup, parameter validation and OID switching. A large result
+// comes back whole: the transport that answers the caller stores it, once.
 // This function provides a unified code path for internal tool calls.
 //
 // Parameters:
@@ -1514,16 +1519,5 @@ func CallTool(ctx context.Context, toolName string, args map[string]interface{})
 	}
 
 	// Call the handler
-	result, err := reg.Invoke(ctx, args)
-	if err != nil {
-		return result, err
-	}
-
-	// Wrap large results with GCS
-	wrappedResult := gcs.WrapMCPResult(ctx, result, toolName)
-	if mcpResult, ok := wrappedResult.(*mcp.CallToolResult); ok {
-		return mcpResult, nil
-	}
-
-	return result, nil
+	return reg.Invoke(ctx, args)
 }

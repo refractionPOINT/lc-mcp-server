@@ -19,6 +19,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 // Extension action tools: one MCP tool per user-facing action of a product extension (ext-deception,
@@ -298,7 +299,7 @@ const (
 	// maxExtensionRequestBytes bounds the form a write sends; the gateway's form limit is 10 MB.
 	maxExtensionRequestBytes = 8 << 20
 	// maxExtensionResponseBytes bounds the answer a write reads.
-	maxExtensionResponseBytes = 16 << 20
+	maxExtensionResponseBytes = largebody.MaxBytes
 	// maxExtensionErrorBytes bounds the refusal text a write reports.
 	maxExtensionErrorBytes = 4 << 10
 )
@@ -395,13 +396,15 @@ func ExtensionRequestOnce(ctx context.Context, org *lc.Organization, extension, 
 			return nil, &ExtensionHTTPError{Status: response.StatusCode, Body: text}
 		}
 		if len(raw) > maxExtensionResponseBytes {
-			return nil, fmt.Errorf("the extension's answer exceeded %d bytes; the request was processed", maxExtensionResponseBytes)
+			return nil, fmt.Errorf("the request was processed: %w", largebody.TooLargeError{Limit: maxExtensionResponseBytes})
 		}
 		out := lc.Dict{}
 		if len(strings.TrimSpace(string(raw))) == 0 {
 			return out, nil
 		}
-		if err := json.Unmarshal(raw, &out); err != nil {
+		if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
+			return nil, err
+		} else if err != nil {
 			return nil, fmt.Errorf("the extension's answer is not a JSON object; the request was processed")
 		}
 		return out, nil

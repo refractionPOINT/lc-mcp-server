@@ -133,6 +133,7 @@ func RegisterGetEventSchemasBatch() {
 
 			for result := range results {
 				if result.err != nil {
+					tools.NotePartError(ctx, result.err)
 					errors[result.name] = result.err.Error()
 				} else {
 					schemas[result.name] = map[string]interface{}{
@@ -148,6 +149,7 @@ func RegisterGetEventSchemasBatch() {
 
 			if len(errors) > 0 {
 				response["errors"] = errors
+				tools.SetPartsMissing(response, fmt.Sprintf("%d of the %d schemas", len(errors), len(errors)+len(schemas)), "errors")
 			}
 
 			return tools.SuccessResult(response), nil
@@ -265,7 +267,7 @@ func RegisterListWithPlatform() {
 		Profile:     "fleet_management",
 		RequiresOID: true,
 		Schema: mcp.NewTool("list_with_platform",
-			mcp.WithDescription("List all sensors with a specific platform"),
+			mcp.WithDescription("List all sensors with a specific platform."+tools.SensorsCutNote),
 			mcp.WithString("platform",
 				mcp.Required(),
 				mcp.Description("The platform name to list sensors for (e.g. 'windows', 'linux', 'macos', as listed in the response from get_platform_names)")),
@@ -288,16 +290,9 @@ func RegisterListWithPlatform() {
 				Selector: selector,
 			}
 
-			sensors, err := org.ListSensors(options)
-			if err != nil {
-				return tools.ErrorResultf("failed to list sensors with platform '%s': %v", platform, err), nil
-			}
-
-			// Convert sensor map to list format
-			sensorList := make([]map[string]interface{}, 0, len(sensors))
-			for sid, sensor := range sensors {
-				sensorList = append(sensorList, map[string]interface{}{
-					"sid": sid,
+			sensors, cut, err := tools.CollectSensors(ctx, org, options, func(sensor *lc.Sensor) map[string]interface{} {
+				return map[string]interface{}{
+					"sid": sensor.SID,
 					"details": map[string]interface{}{
 						"oid":          sensor.OID,
 						"iid":          sensor.IID,
@@ -310,14 +305,19 @@ func RegisterListWithPlatform() {
 						"alive_ts":     sensor.AliveTS,
 						"is_isolated":  sensor.IsIsolated,
 					},
-				})
+				}
+			})
+			if err != nil {
+				return tools.ErrorResultf("failed to list sensors with platform '%s': %v", platform, err), nil
 			}
 
-			return tools.SuccessResult(map[string]interface{}{
-				"sensors":  sensorList,
+			result := map[string]interface{}{
+				"sensors":  sensors.Rows,
 				"platform": platform,
-				"count":    len(sensorList),
-			}), nil
+				"count":    sensors.Len(),
+			}
+			tools.SetSensorsCut(result, cut, sensors.Len(), "call list_sensors with a selector that also narrows by hostname or tag")
+			return tools.SuccessResult(result), nil
 		},
 	})
 }

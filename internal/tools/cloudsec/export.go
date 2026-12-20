@@ -21,8 +21,8 @@ const (
 	// model's context; the response is cut at a row boundary with a trailing
 	// comment row when it does not fit, mirroring the gateway's own truncation
 	// convention.
-	defaultCSVBytes = 1 << 20 // 1 MiB
-	maxCSVBytes     = 8 << 20 // 8 MiB
+	defaultCSVBytes = tools.DefaultExportBytes // 1 MiB
+	maxCSVBytes     = tools.MaxExportBytes     // 8 MiB
 )
 
 // registerExport registers the single CSV export tool covering the four exportable
@@ -227,6 +227,7 @@ func handleExportCSV(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	}
 
 	if _, bounded := args["max_rows"]; bounded && len(raw) > limitBytes {
+		tools.LogExportRefused(ctx, limitBytes)
 		return tools.ErrorResult("CSV chunk exceeded max_bytes; no resumable CSV was returned. Raise max_bytes or lower max_rows (minimum effective page is 1000 rows), or use structured list tools."), nil
 	}
 	checked, err := checkIaCCSVReceipt(query, string(raw))
@@ -242,9 +243,14 @@ func handleExportCSV(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 	// limit, even though its length now fits the original budget.
 	csvBudget := limitBytes - (len(raw) - len(checked))
 	if csvBudget <= 0 {
+		tools.LogExportRefused(ctx, limitBytes)
 		return tools.ErrorResult("CSV byte budget was exhausted by the selector receipt; raise max_bytes"), nil
 	}
-	return mcp.NewToolResultText(truncateCSV(checked, csvBudget)), nil
+	kept, rows, cut := truncateCSV(checked, csvBudget)
+	if cut {
+		tools.LogExportCut(ctx, limitBytes, rows, len(kept))
+	}
+	return mcp.NewToolResultText(kept), nil
 }
 
 // A streamed gateway failure arrives as HTTP 200 with a one-cell control record.
@@ -283,12 +289,14 @@ func checkCSVOutcome(document string, bounded, complete bool) error {
 //
 // The document is only ever read one byte past the budget, so the note cannot report
 // the export's real total size — it says how much was kept, not what was dropped.
-func truncateCSV(csv string, limit int) string {
+//
+// rows is how many rows a cut document keeps after its header.
+func truncateCSV(csv string, limit int) (kept string, rows int, isCut bool) {
 	if limit <= 0 || len(csv) <= limit {
-		return csv
+		return csv, 0, false
 	}
 	reader := csvReader(csv)
-	cut := 0
+	cut, records := 0, 0
 	for {
 		_, err := reader.Read()
 		if err != nil {
@@ -299,9 +307,10 @@ func truncateCSV(csv string, limit int) string {
 			break
 		}
 		cut = end
+		records++
 	}
-	return csv[:cut] + fmt.Sprintf("# truncated by lc-mcp-server after %d bytes; the export was longer — narrow the filters or raise max_bytes\n", cut)
-
+	return csv[:cut] + fmt.Sprintf("# truncated by lc-mcp-server after %d bytes; the export was longer — narrow the filters or raise max_bytes\n", cut),
+		max(records-1, 0), true
 }
 
 func csvReader(document string) *csv.Reader {

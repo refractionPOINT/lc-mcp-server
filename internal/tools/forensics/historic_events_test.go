@@ -1,9 +1,6 @@
 package forensics
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,10 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
-	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
@@ -37,8 +32,7 @@ func TestMain(m *testing.M) {
 }
 
 // eventsAPI serves pages of a sensor's historic events, each carrying perPage
-// events in the compressed form the SDK asks for, and counts the pages
-// fetched. failAt is a 1-based page that fails, 0 for none.
+// events, and counts the pages fetched. failAt is a 1-based page that fails, 0 for none.
 type eventsAPI struct {
 	pages    int
 	perPage  int
@@ -73,11 +67,8 @@ func (s *eventsAPI) handler(t *testing.T) http.HandlerFunc {
 			}
 			events = append(events, e)
 		}
-		var z bytes.Buffer
-		gz := gzip.NewWriter(&z)
-		require.NoError(t, json.NewEncoder(gz).Encode(events))
-		require.NoError(t, gz.Close())
-		resp := map[string]any{"events": base64.StdEncoding.EncodeToString(z.Bytes())}
+		assert.Equal(t, "true", r.URL.Query().Get("is_compressed"), "the API decodes a page that is not whole")
+		resp := map[string]any{"events": testutil.Compressed(events)}
 		if n < s.pages {
 			resp["next_cursor"] = fmt.Sprintf("p%d", n+1)
 		}
@@ -122,7 +113,7 @@ func TestHistoricEventsResultSizeCap(t *testing.T) {
 		assert.Equal(t, int32(tools.MaxResultBytes/100_000/10+1), api.pageGets.Load(), "pages past the cap are not fetched")
 	})
 
-	t.Run("the default limit behaves as before", func(t *testing.T) {
+	t.Run("the default limit says that there may be more", func(t *testing.T) {
 		api := &eventsAPI{pages: 30, perPage: 50}
 		fakeAPI.Handle(t, api.handler(t))
 
@@ -130,9 +121,49 @@ func TestHistoricEventsResultSizeCap(t *testing.T) {
 
 		assert.Equal(t, float64(1000), out["count"])
 		assert.Equal(t, "e-1-0", out["events"].([]any)[0].(map[string]any)["routing"].(map[string]any)["event_id"])
-		assert.NotContains(t, out, "has_more")
-		assert.NotContains(t, out, "truncated_reason")
+		assert.Equal(t, true, out["has_more"])
+		assert.Equal(t, tools.TruncatedDefaultRowLimit, out["truncated_reason"])
+		assert.Contains(t, out["note"], "Only the first 1000 rows are returned because no limit was given; there may be more.")
 		assert.NotContains(t, out, "truncated")
+	})
+
+	t.Run("the caller's own limit says that there may be more", func(t *testing.T) {
+		for name, limit := range map[string]float64{"inside a page": 70, "at the end of a page": 100} {
+			t.Run(name, func(t *testing.T) {
+				api := &eventsAPI{pages: 30, perPage: 50}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callHistoricEvents(t, map[string]interface{}{"limit": limit})
+
+				assert.Equal(t, limit, out["count"])
+				assert.Equal(t, true, out["has_more"])
+				assert.Equal(t, tools.StoppedAtLimit, out["truncated_reason"])
+				assert.Contains(t, out["note"], "because that is the limit asked for; there may be more.")
+				assert.NotContains(t, out, "truncated")
+			})
+		}
+	})
+
+	t.Run("every event there is says nothing of more", func(t *testing.T) {
+		for name, args := range map[string]map[string]interface{}{"by default": {}, "at the limit": {"limit": float64(100)}} {
+			t.Run(name, func(t *testing.T) {
+				api := &eventsAPI{pages: 2, perPage: 50}
+				fakeAPI.Handle(t, api.handler(t))
+
+				out := callHistoricEvents(t, args)
+
+				assert.Equal(t, float64(100), out["count"])
+				for _, k := range []string{"has_more", "truncated_reason", "note", "truncated"} {
+					assert.NotContains(t, out, k)
+				}
+			})
+		}
+	})
+
+	t.Run("a limit that is not positive is the default one", func(t *testing.T) {
+		api := &eventsAPI{pages: 30, perPage: 50}
+		fakeAPI.Handle(t, api.handler(t))
+		assert.Equal(t, float64(1000), callHistoricEvents(t, map[string]interface{}{"limit": float64(0)})["count"])
 	})
 
 	t.Run("a failed page still reads as truncated, a partial result", func(t *testing.T) {
@@ -147,32 +178,6 @@ func TestHistoricEventsResultSizeCap(t *testing.T) {
 		assert.NotContains(t, out, "truncated_reason")
 		assert.NotContains(t, out, "has_more")
 	})
-}
-
-// TestStopHistoricEventsReleasesThePager checks that stopping the pager early
-// lets it finish even when it then reports a failed page, which the SDK sends
-// without watching for the close. Before the drain, that send blocked the
-// pager goroutine forever.
-func TestStopHistoricEventsReleasesThePager(t *testing.T) {
-	events := make(chan lc.IteratedEvent)
-	done := make(chan struct{})
-	exited := make(chan struct{})
-	go func() { // what the SDK pager does when the next page fails after a close
-		defer close(exited)
-		defer close(events)
-		<-done
-		events <- lc.IteratedEvent{Error: "page failed"}
-	}()
-
-	stop := stopHistoricEvents(func() { close(done) }, events)
-	stop()
-	stop() // a second stop is a no-op, not a double close
-
-	select {
-	case <-exited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pager is still blocked after the stop")
-	}
 }
 
 func TestHistoricEventsCapOnAPagesLastEvent(t *testing.T) {

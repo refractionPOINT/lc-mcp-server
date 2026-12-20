@@ -13,6 +13,7 @@ import (
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 const (
@@ -141,7 +142,7 @@ func rawRequest(ctx context.Context, org *lc.Organization, method, path string, 
 				continue
 			}
 		}
-		return nil, &apiError{Status: status, Body: string(respBody)}
+		return nil, &apiError{Status: status, Body: largebody.ErrorText(respBody)}
 	}
 	return nil, &apiError{Status: http.StatusUnauthorized, Body: "authorization refresh did not resolve the request"}
 }
@@ -184,7 +185,7 @@ func doRequest(ctx context.Context, org *lc.Organization, method, target string,
 // maxJSONResponseBytes bounds a JSON cloudsec response. The paged reads are bounded
 // server-side well below this, so hitting it means something is wrong rather than
 // large.
-const maxJSONResponseBytes = 32 << 20 // 32 MiB
+const maxJSONResponseBytes = largebody.MaxBytes
 
 // postJSON sends a JSON body to a cloudsec route and returns the (unwrapped) JSON
 // response. The gateway writes the backend RPC's Data dict directly
@@ -199,13 +200,13 @@ func postJSON(ctx context.Context, org *lc.Organization, path string, body map[s
 		return nil, err
 	}
 	if len(respBody) > maxJSONResponseBytes {
-		return nil, fmt.Errorf("response exceeded %d bytes", maxJSONResponseBytes)
+		return nil, largebody.TooLargeError{Limit: maxJSONResponseBytes}
 	}
 	out := map[string]interface{}{}
 	if len(bytes.TrimSpace(respBody)) == 0 {
 		return out, nil
 	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
+	if err := largebody.Unmarshal(ctx, respBody, &out); err != nil {
 		return nil, fmt.Errorf("could not decode response: %w", err)
 	}
 	return out, nil

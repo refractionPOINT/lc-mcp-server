@@ -32,7 +32,7 @@ func registerIaCMap() {
 		if e != nil {
 			return tools.ErrorResult("organization authentication required"), nil
 		}
-		response, e := decodeRaw(rawRequest(ctx, org, http.MethodPost, orgPath(org, "code/iac-map"), nil, doc, 90*time.Second, maxJSONResponseBytes))
+		response, e := requestJSON(ctx, org, http.MethodPost, orgPath(org, "code/iac-map"), nil, doc, 90*time.Second)
 		if e != nil {
 			return tools.ErrorResultf("sanitized map push failed: %s", describeErr(e)), nil
 		}

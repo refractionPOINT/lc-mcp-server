@@ -126,7 +126,7 @@ func RegisterListSensors() {
 		Profile:     "core",
 		RequiresOID: true,
 		Schema: mcp.NewTool("list_sensors",
-			mcp.WithDescription("List all sensors in the organization with optional filtering"),
+			mcp.WithDescription("List all sensors in the organization with optional filtering."+tools.SensorsCutNote),
 			mcp.WithString("selector",
 				mcp.Description("Sensor selector expression using bexpr syntax. Examples: 'plat == `windows`', '`test` in tags', 'hostname matches `^web-`', 'int_ip == `10.0.0.1`'. Available fields: sid, oid, plat, arch, hostname, int_ip, ext_ip, alive, tags, etc.")),
 			mcp.WithBoolean("online_only",
@@ -145,39 +145,37 @@ func RegisterListSensors() {
 			selector, _ := args["selector"].(string)
 			onlineOnly, _ := args["online_only"].(bool)
 
-			// Build ListSensorsOptions for server-side filtering
+			// Filtered server-side
 			options := lc.ListSensorsOptions{
 				Selector:   selector,
 				OnlineOnly: onlineOnly,
 			}
-
-			// List sensors - SDK handles pagination internally using continuation tokens
-			sensors, err := org.ListSensors(options)
+			sensors, cut, err := tools.CollectSensors(ctx, org, options, sensorRow)
 			if err != nil {
 				return tools.ErrorResultf("failed to list sensors: %v", err), nil
 			}
 
-			// Format results
-			sensorList := make([]map[string]interface{}, 0, len(sensors))
-			for _, sensor := range sensors {
-				sensorList = append(sensorList, map[string]interface{}{
-					"sid":         sensor.SID,
-					"hostname":    sensor.Hostname,
-					"platform":    sensor.Platform,
-					"last_seen":   sensor.AliveTS,
-					"internal_ip": sensor.InternalIP,
-					"external_ip": sensor.ExternalIP,
-				})
-			}
-
 			result := map[string]interface{}{
-				"sensors": sensorList,
-				"count":   len(sensorList),
+				"sensors": sensors.Rows,
+				"count":   sensors.Len(),
 			}
+			tools.SetSensorsCut(result, cut, sensors.Len(), "narrow the selector")
 
 			return tools.SuccessResult(result), nil
 		},
 	})
+}
+
+// sensorRow is what list_sensors and search_hosts return of a sensor.
+func sensorRow(sensor *lc.Sensor) map[string]interface{} {
+	return map[string]interface{}{
+		"sid":         sensor.SID,
+		"hostname":    sensor.Hostname,
+		"platform":    sensor.Platform,
+		"last_seen":   sensor.AliveTS,
+		"internal_ip": sensor.InternalIP,
+		"external_ip": sensor.ExternalIP,
+	}
 }
 
 // RegisterGetOnlineSensors registers the get_online_sensors tool
@@ -188,7 +186,7 @@ func RegisterGetOnlineSensors() {
 		Profile:     "core",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_online_sensors",
-			mcp.WithDescription("List all currently online sensors in the organization"),
+			mcp.WithDescription("List all currently online sensors in the organization."+tools.SensorsCutNote),
 			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -201,26 +199,24 @@ func RegisterGetOnlineSensors() {
 
 			// Filter server-side rather than listing the whole fleet and then
 			// POSTing every SID back to the online endpoint.
-			sensors, err := org.ListSensors(lc.ListSensorsOptions{OnlineOnly: true})
-			if err != nil {
-				return tools.ErrorResultf("failed to list online sensors: %v", err), nil
-			}
-
-			onlineSensors := make([]map[string]interface{}, 0, len(sensors))
-			for _, sensor := range sensors {
-				onlineSensors = append(onlineSensors, map[string]interface{}{
+			sensors, cut, err := tools.CollectSensors(ctx, org, lc.ListSensorsOptions{OnlineOnly: true}, func(sensor *lc.Sensor) map[string]interface{} {
+				return map[string]interface{}{
 					"sid":         sensor.SID,
 					"hostname":    sensor.Hostname,
 					"platform":    sensor.Platform,
 					"internal_ip": sensor.InternalIP,
 					"external_ip": sensor.ExternalIP,
-				})
+				}
+			})
+			if err != nil {
+				return tools.ErrorResultf("failed to list online sensors: %v", err), nil
 			}
 
 			result := map[string]interface{}{
-				"sensors": onlineSensors,
-				"count":   len(onlineSensors),
+				"sensors": sensors.Rows,
+				"count":   sensors.Len(),
 			}
+			tools.SetSensorsCut(result, cut, sensors.Len(), "call list_sensors with online_only true and a selector")
 
 			return tools.SuccessResult(result), nil
 		},
@@ -285,7 +281,7 @@ func RegisterSearchHosts() {
 		Profile:     "core",
 		RequiresOID: true,
 		Schema: mcp.NewTool("search_hosts",
-			mcp.WithDescription("Search for sensors by hostname pattern. Matching is case-insensitive and supports the wildcards * (any run of characters), ? (one character) and [...] character classes; every other character, backslashes included, is matched literally."),
+			mcp.WithDescription("Search for sensors by hostname pattern. Matching is case-insensitive and supports the wildcards * (any run of characters), ? (one character) and [...] character classes; every other character, backslashes included, is matched literally."+tools.SensorsCutNote),
 			mcp.WithString("hostname_expr",
 				mcp.Required(),
 				mcp.Description("Hostname pattern to match, e.g. 'web-*', '*-prod', 'db-0?'. Use '*' to match every host.")),
@@ -304,31 +300,21 @@ func RegisterSearchHosts() {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
 
-			// List all sensors
-			sensors, err := org.ListSensors(lc.ListSensorsOptions{})
+			matches, cut, err := tools.CollectSensors(ctx, org, lc.ListSensorsOptions{}, func(sensor *lc.Sensor) map[string]interface{} {
+				if !matchHostname(sensor.Hostname, hostnameExpr) {
+					return nil
+				}
+				return sensorRow(sensor)
+			})
 			if err != nil {
 				return tools.ErrorResultf("failed to list sensors: %v", err), nil
 			}
 
-			matches := make([]map[string]interface{}, 0)
-			for _, sensor := range sensors {
-				if !matchHostname(sensor.Hostname, hostnameExpr) {
-					continue
-				}
-				matches = append(matches, map[string]interface{}{
-					"sid":         sensor.SID,
-					"hostname":    sensor.Hostname,
-					"platform":    sensor.Platform,
-					"last_seen":   sensor.AliveTS,
-					"internal_ip": sensor.InternalIP,
-					"external_ip": sensor.ExternalIP,
-				})
-			}
-
 			result := map[string]interface{}{
-				"sensors": matches,
-				"count":   len(matches),
+				"sensors": matches.Rows,
+				"count":   matches.Len(),
 			}
+			tools.SetSensorsCut(result, cut, matches.Len(), "use a narrower hostname pattern")
 
 			return tools.SuccessResult(result), nil
 		},

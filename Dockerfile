@@ -33,6 +33,11 @@ COPY --from=builder /app/templates ./templates
 
 USER nonroot:nonroot
 
+# The server runs with 4 GiB of memory. Without this the Go runtime lets garbage
+# grow to as much as what is in use before it collects it, and a few large answers
+# handled together pass the 4 GiB. See internal/largebody.
+ENV GOMEMLIMIT=3GiB
+
 # Expose the application port
 EXPOSE 8080
 ENV PORT=8080

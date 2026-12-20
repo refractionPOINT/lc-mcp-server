@@ -250,6 +250,14 @@ func TestGetPricingFailures(t *testing.T) {
 		require.True(t, result.IsError)
 		assert.Contains(t, text(t, result), "did not return JSON")
 	})
+
+	t.Run("a refusal is told by its status, however long its body", func(t *testing.T) {
+		mockAPI(t, 503, strings.Repeat("x", maxResponseBytes+1))
+		result := call(t, context.Background(), "get_pricing", nil)
+		require.True(t, result.IsError)
+		assert.Contains(t, text(t, result), "HTTP 503")
+		assert.NotContains(t, text(t, result), "larger than the limit")
+	})
 }
 
 func TestEstimateCost(t *testing.T) {

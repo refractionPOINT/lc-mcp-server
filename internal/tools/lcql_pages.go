@@ -1,11 +1,11 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
-	"sync"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -49,15 +49,6 @@ func LCQLLimitArg(args map[string]interface{}) (LCQLLimit, *mcp.CallToolResult) 
 	return LCQLLimit{Rows: int(f)}, nil
 }
 
-// maxLCQLPageBytes is how many bytes of rows one page may bring into memory,
-// and so also the largest single row an LCQL tool returns. The Search API
-// bounds a page by rows, not bytes, and returns an aggregation in one page, so
-// a page can be hundreds of MB: decoded whole, one took a 4 GiB instance down.
-// It is twice MaxResultBytes because rows arrive with <, > and & escaped, which
-// makes them larger than they are in the answer: the answer stops at
-// MaxResultBytes, not here.
-const maxLCQLPageBytes = 2 * MaxResultBytes
-
 // LCQLPageIterator is the part of *lc.QueryIterator that CollectLCQLRows reads.
 type LCQLPageIterator interface {
 	HasMore() bool
@@ -93,15 +84,15 @@ type LCQLRows struct {
 // reach maxBytes encoded, or the query has no more pages. It fetches no page
 // past the one that reaches a bound, so a caller that stops here should Close
 // the iterator to cancel the search. The first row is kept whatever maxBytes
-// is, up to maxLCQLPageBytes. No page takes more memory than maxLCQLPageBytes
-// of rows, one of them decoded, whatever its size, and large rows are decoded
-// one at a time across all calls (see largeLCQLRowBytes).
-func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
+// is, up to maxPageBytes. No page takes more memory than maxPageBytes of rows,
+// one of them decoded, whatever its size, and large rows are decoded one at a
+// time across all calls.
+func CollectLCQLRows(ctx context.Context, iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
 	rows := NewBoundedRows(maxBytes, limit.Rows)
 	var out LCQLRows
 	stopped := ""
 	for stopped == "" && iter.HasMore() {
-		page, err := iter.NextLimited(lc.PageLimits{MaxRows: limit.Rows - rows.Len(), MaxBytes: maxLCQLPageBytes})
+		page, err := iter.NextLimited(lc.PageLimits{MaxRows: limit.Rows - rows.Len(), MaxBytes: maxPageBytes})
 		if err != nil {
 			out.Rows, out.Bytes = rows.Rows, rows.Bytes
 			return out, err
@@ -113,12 +104,13 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 		out.PartialUnknown = page.RestUnread
 		for i, raw := range page.Rows {
 			page.Rows[i] = nil // not held twice: as received, and as encoded in rows
-			kept, err := addLCQLRow(rows, raw)
+			kept, err := addRow[lc.Dict](ctx, rows, raw)
 			if err != nil {
 				out.Rows, out.Bytes = rows.Rows, rows.Bytes
 				return out, err
 			}
 			if !kept {
+				logCut(ctx, limitResultBytes, int64(maxBytes), rows.Len(), rows.Bytes)
 				stopped = TruncatedMaxResultBytes
 				break
 			}
@@ -128,6 +120,7 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 		case rows.Len() >= limit.Rows && (page.RowsOmitted || iter.HasMore()):
 			stopped = "limit"
 		case page.RowsOmitted:
+			logCut(ctx, limitPageBytes, maxPageBytes, rows.Len(), rows.Bytes)
 			stopped = TruncatedMaxResultBytes
 		}
 	}
@@ -137,34 +130,10 @@ func CollectLCQLRows(iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQL
 	case stopped == TruncatedMaxResultBytes:
 		out.Truncated = TruncatedMaxResultBytes
 	case stopped == "limit" && limit.Default:
+		LogDefaultRowLimit(ctx, rows)
 		out.Truncated = TruncatedDefaultRowLimit
 	}
 	return out, nil
-}
-
-// largeLCQLRowBytes is the size from which rows are decoded one at a time. A row
-// can take 60 times its size once decoded: 15 MiB for one of this size, and
-// 500 MiB for one of maxLCQLPageBytes.
-const largeLCQLRowBytes = 256 << 10
-
-// largeLCQLRow is held while a large row is decoded, so that the whole process
-// decodes one at a time. Twenty of them at once took more memory than an
-// instance has. Rows this large are rare, and the largest take about a second.
-var largeLCQLRow sync.Mutex
-
-// addLCQLRow adds one row as the Search API sent it. The row is decoded and
-// encoded again so that the answer has one form (sorted keys, no HTML
-// escaping) whatever form the Search API used.
-func addLCQLRow(rows *BoundedRows, raw json.RawMessage) (bool, error) {
-	if len(raw) >= largeLCQLRowBytes {
-		largeLCQLRow.Lock()
-		defer largeLCQLRow.Unlock()
-	}
-	var row lc.Dict
-	if err := json.Unmarshal(raw, &row); err != nil {
-		return false, fmt.Errorf("failed to decode result row: %w", err)
-	}
-	return rows.Add(row)
 }
 
 // mergeLCQLPartial folds one page's partial info into the running total without
@@ -210,10 +179,6 @@ func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interfa
 		out["partial"] = r.Partial
 	}
 	SetTruncation(out, r.Truncated, len(r.Rows), lcqlNarrow)
-	if r.Truncated == TruncatedMaxResultBytes && len(r.Rows) == 0 {
-		out["note"] = fmt.Sprintf("No rows are returned because the first one alone is larger than %d MiB. "+
-			"To see results, %s.", maxLCQLPageBytes>>20, lcqlNarrow)
-	}
 	if r.PartialUnknown {
 		note, _ := out["note"].(string)
 		out["note"] = strings.TrimSpace(note + " The search returned far more data than could be read, " +

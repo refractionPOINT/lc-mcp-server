@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 )
 
 // lcAPIRoot is the LimaCharlie REST API root for this process: whatever
@@ -68,7 +69,7 @@ func PostJSON(ctx context.Context, org *lc.Organization, path string, body inter
 		}
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("POST %s failed with status %d: %s", path, status, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("POST %s failed with status %d: %s", path, status, largebody.ErrorText(respBody))
 	}
 
 	if out == nil {
@@ -77,7 +78,7 @@ func PostJSON(ctx context.Context, org *lc.Organization, path string, body inter
 	if len(bytes.TrimSpace(respBody)) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(respBody, out); err != nil {
+	if err := largebody.Unmarshal(ctx, respBody, out); err != nil {
 		return fmt.Errorf("failed to decode response from %s: %w", path, err)
 	}
 	return nil
@@ -100,7 +101,10 @@ func postJSONOnce(ctx context.Context, jwt string, url string, raw []byte) (int,
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := largebody.ReadAll(resp.Body)
+	if errors.As(err, &largebody.TooLargeError{}) && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		err = nil // refused: the status and the start of the body say why
+	}
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("failed to read response body: %w", err)
 	}

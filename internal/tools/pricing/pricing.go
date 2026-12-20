@@ -25,13 +25,14 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 )
 
 const (
 	// maxResponseBytes bounds what is read back from the API. The full catalog is a
 	// few tens of KiB; this is only a guard against a misbehaving gateway.
-	maxResponseBytes = 8 << 20
+	maxResponseBytes = largebody.ModestBytes
 	requestTimeout   = 30 * time.Second
 	// maxQuantity keeps a typo (an extra few zeros) from producing an estimate
 	// nobody meant, and keeps every value exactly representable as a JSON number.
@@ -288,9 +289,6 @@ func forward(ctx context.Context, method, oid, suffix string, query url.Values, 
 		if readErr != nil {
 			return tools.ErrorResultf("cannot read the pricing response: %v", readErr)
 		}
-		if len(raw) > maxResponseBytes {
-			return tools.ErrorResultf("pricing response exceeded %d bytes", maxResponseBytes)
-		}
 		// A 401 on a request that carried a token may only mean the token expired:
 		// refresh once. Without a token the 401 stands. Both calls are reads, so a
 		// second attempt cannot change anything.
@@ -299,6 +297,9 @@ func forward(ctx context.Context, method, oid, suffix string, query url.Values, 
 		}
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			return tools.ErrorResult(describeFailure(resp.StatusCode, raw, orgScoped, oid))
+		}
+		if len(raw) > maxResponseBytes {
+			return tools.ErrorResultf("cannot read the pricing response: %v", largebody.TooLargeError{Limit: maxResponseBytes})
 		}
 		if !json.Valid(raw) {
 			return tools.ErrorResultf("the pricing API did not return JSON (HTTP %d)", resp.StatusCode)

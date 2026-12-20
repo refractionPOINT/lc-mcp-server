@@ -168,7 +168,7 @@ The server organizes tools into profiles for different use cases:
 | **deception_readonly** | Deception reads | Plan, coverage, decoys, hosts, tests, hits, readers, drops and the board; drop paste values excluded |
 | **mitigation** | Mitigations | CVE exposure, catalog install, records, validation, audits, proposals and approvals, monitoring, promotion, removal and configuration |
 | **mitigation_readonly** | Mitigations reads | Status, pipeline, proposals, catalog, exposure, authoring kit, record validation, records and configuration |
-| **app_control** | Application Control and Network Control (preview) | Observations and their triage, allow rules, readiness, and the policies and rules of both products |
+| **app_control** | Application Control and Network Control | Observations and their triage, allow rules, readiness, and the policies and rules of both products |
 | **app_control_readonly** | Application and Network Control reads | Observations, readiness, signers, policies and rules |
 | **workflows** (off by default) | Workflows authoring and runs | Language catalog, validation, mocked simulation, story JSON import (draft only), store definitions as drafts with revisions and rollback, start, read, search, replay offline, cancel, recover and signal runs, batch impact simulation, operations summary, monitor alerts, reconciliation of unknown writes, revision reviews and the shared library (tests, canvas, templates). No approval decisions or policy writes. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
 | **workflows_readonly** (off by default) | Workflows reads | Definitions with their digests, policies, runs, the operations summary, monitor alerts, revision reviews, the library and shared connection and table schemas |
@@ -236,7 +236,7 @@ Scopes are hierarchical (`admin` > `write` > `read`), and a token granted no sco
 
 ### Tool annotations
 
-Every tool lists explicit `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values. They come from one table, `internal/tools/annotations_table.go`, which overrides whatever a tool declares and is the source the scope policy reads. A new tool must add an entry (a test fails otherwise). `readOnlyHint` is true only for tools that change nothing; `destructiveHint` is true for deletes, overwrites, revocations and anything that can disrupt (false for additive writes, and always false for read-only tools); `openWorldHint` is true only when the call itself reaches beyond the organization (tasks an endpoint, creates or changes an output, or actively calls a third-party system).
+Every tool has a `title`, derived from its name in `internal/tools/titles.go`. Every tool lists explicit `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values. They come from one table, `internal/tools/annotations_table.go`, which overrides whatever a tool declares and is the source the scope policy reads. A new tool must add an entry (a test fails otherwise). `readOnlyHint` is true only for tools that change nothing; `destructiveHint` is true for deletes, overwrites, revocations and anything that can disrupt (false for additive writes, and always false for read-only tools); `openWorldHint` is true only when the call itself reaches beyond the organization (tasks an endpoint, creates or changes an output, or actively calls a third-party system).
 
 ### Optional Configuration
 
