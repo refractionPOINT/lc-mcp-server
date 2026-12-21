@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -78,12 +79,12 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return fail(err)
 	}
 	warning, err := hive.SetRecord(org, hive.RecordWrite{HiveName: policyHive, Key: name, Data: policy, ETag: current.SysMtd.Etag})
-	if hive.IsEtagMismatch(err) {
-		// The Hive client may repeat a write whose answer was lost, so the change can be this rollback's own.
-		return fail(errors.New("the write was refused because the policy changed after it was read: read workflow_current_release to see what is selected now before trying again"))
+	if hive.IsEtagMismatch(err) && hive.StoredDataIs(org, policyHive, name, policy) {
+		// The Hive client repeated a write whose answer was lost, and the first one had landed.
+		err = nil
 	}
 	if err != nil {
-		return failWrite(fmt.Errorf("the policy write failed: %w", err), "read workflow_status and workflow_current_release to see which release is selected before trying again")
+		return failRollback(err, stringOf(entry["release_sha256"]))
 	}
 	out := map[string]interface{}{
 		"workflow":       name,
@@ -101,6 +102,27 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		out["status"] = status
 	}
 	return tools.SuccessResult(out), nil
+}
+
+// failRollback reports a failed policy write. It names the release that was chosen: `back` counts from the release
+// live at the time of the call, so after a write that did land it would select another one.
+func failRollback(err error, release string) (*mcp.CallToolResult, error) {
+	again := fmt.Sprintf("to try again use `to` = %s, not `back`", release)
+	if hive.IsEtagMismatch(err) {
+		return fail(errors.New("the write was refused because the policy changed after it was read: read workflow_current_release to see what is selected now, and if this rollback is still wanted, " + again))
+	}
+	var rest lc.RESTError
+	if errors.As(err, &rest) && rest.StatusCode() >= 400 {
+		// The gateway checks a policy before it writes it, and refuses it with the contract's codes.
+		_, body, _ := strings.Cut(rest.Error(), "{")
+		if gw := refusal(rest.StatusCode(), []byte("{"+body)); gw.Code != "" {
+			err = gw
+		}
+		if rest.StatusCode() < 500 && rest.StatusCode() != http.StatusRequestTimeout {
+			return fail(fmt.Errorf("the policy write was refused and nothing was written: %w; once that is resolved, %s", err, again))
+		}
+	}
+	return failWrite(fmt.Errorf("the policy write failed: %w", err), "read workflow_status and workflow_current_release to see which release is selected, and "+again)
 }
 
 // releaseHistory reads every retained release of a policy, newest first.

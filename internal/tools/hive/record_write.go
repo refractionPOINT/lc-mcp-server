@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
@@ -335,14 +334,21 @@ func WriteRecordExact(org *lc.Organization, hiveName, key string, data lc.Dict, 
 }
 
 // IsEtagMismatch reports whether a write was refused because the record changed since it was read (or exists,
-// for a create-only write).
+// for a create-only write). Other refusals are HTTP 409 too, such as a workflow policy whose package is not
+// ready, so only the hive's own code counts.
 func IsEtagMismatch(err error) bool {
-	if err == nil {
+	return err != nil && strings.Contains(err.Error(), "ETAG_MISMATCH")
+}
+
+// StoredDataIs reports whether the record now holds exactly data. A conditional write the SDK resent after its
+// answer was lost fails ETAG_MISMATCH against its own first attempt; reading the record back tells that apart
+// from a write made by someone else.
+func StoredDataIs(org *lc.Organization, hiveName, key string, data lc.Dict) bool {
+	current, err := NewClient(org).Get(lc.HiveArgs{HiveName: hiveName, PartitionKey: org.GetOID(), Key: key})
+	if err != nil {
 		return false
 	}
-	var rest lc.RESTError
-	if errors.As(err, &rest) && rest.StatusCode() == http.StatusConflict {
-		return true
-	}
-	return strings.Contains(err.Error(), "ETAG_MISMATCH")
+	want, err1 := json.Marshal(data)
+	got, err2 := json.Marshal(current.Data)
+	return err1 == nil && err2 == nil && bytes.Equal(want, got)
 }

@@ -472,6 +472,7 @@ func TestRollbackRefusals(t *testing.T) {
 		}
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError, "the history is of a policy that is no longer the one read")
+		assert.Contains(t, text(res), "the policy changed after it was read")
 		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"])
 	})
 	t.Run("concurrent change", func(t *testing.T) {
@@ -483,6 +484,7 @@ func TestRollbackRefusals(t *testing.T) {
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError, "a write over a changed record is refused")
 		assert.Contains(t, text(res), "the policy changed after it was read")
+		assert.Contains(t, text(res), "use `to` = "+oldSHA+", not `back`")
 		assert.NotContains(t, text(res), "outcome is unknown")
 		calls, _, writes := g.snapshot()
 		require.Len(t, writes, 1)
@@ -496,6 +498,7 @@ func TestRollbackRefusals(t *testing.T) {
 		g.seed(policyHive, "score", livePolicy, "p1")
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError)
+		assert.Contains(t, text(res), "answered for another workflow")
 		_, _, writes := g.snapshot()
 		assert.Empty(t, writes)
 	})
@@ -504,7 +507,54 @@ func TestRollbackRefusals(t *testing.T) {
 		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError)
+		assert.Contains(t, text(res), "cannot read the live policy")
 		_, _, writes := g.snapshot()
 		assert.Empty(t, writes)
 	})
+}
+
+// The answers of a write that was refused or whose fate is not known, in the service's own bodies.
+func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
+	again := "use `to` = " + oldSHA + ", not `back`"
+	for name, c := range map[string]struct {
+		status  int
+		answer  map[string]any
+		want    string
+		unknown bool
+	}{
+		"package pending": {409, map[string]any{"error_code": "conflict", "reason_code": "PACKAGE_PENDING", "field": "package_sha256", "retryable": true, "http_status": 409, "error": "PACKAGE_PENDING"},
+			"refused and nothing was written: HTTP 409: conflict PACKAGE_PENDING (field package_sha256), can be tried again later", false},
+		"failed tests": {422, map[string]any{"error_code": "unprocessable", "reason_code": "TEST_FAILED", "retryable": false, "http_status": 422, "error": "TEST_FAILED"},
+			"refused and nothing was written: HTTP 422: unprocessable TEST_FAILED", false},
+		"denied": {403, map[string]any{"error_code": "denied", "retryable": false, "http_status": 403, "error": "denied"},
+			"refused and nothing was written: HTTP 403: denied", false},
+		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long"}, "refused and nothing was written: api error: 400 Bad Request", false},
+		"unknown":             {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, "the policy write failed", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateway(t)
+			g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+			g.seed(policyHive, "score", livePolicy, "p1")
+			g.answerWrite = func(hiveWrite) (int, any, bool) { return c.status, c.answer, false }
+			res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+			require.True(t, res.IsError)
+			assert.Contains(t, text(res), c.want)
+			assert.Contains(t, text(res), again)
+			assert.NotContains(t, text(res), "the policy changed")
+			assert.Equal(t, c.unknown, strings.Contains(text(res), "outcome is unknown"), text(res))
+		})
+	}
+}
+
+// The write landed, its answer was lost and the Hive client sent it again: the refusal is of its own etag.
+func TestRollbackRecognisesItsOwnResentWrite(t *testing.T) {
+	g := newGateway(t)
+	g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+	g.reply("GET activations/score", 200, map[string]any{"workflow": "score", "state": "ready", "release_sha256": oldSHA})
+	g.seed(policyHive, "score", livePolicy, "p1")
+	g.answerWrite = func(hiveWrite) (int, any, bool) { return 409, map[string]any{"error": "ETAG_MISMATCH"}, true }
+	res, out := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+	require.False(t, res.IsError, text(res))
+	assert.Equal(t, oldSHA, out["release_sha256"])
+	assert.Equal(t, "ready", out["status"].(map[string]any)["state"])
 }

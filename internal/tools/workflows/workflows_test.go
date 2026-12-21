@@ -53,7 +53,9 @@ type gateway struct {
 	// denied hive records ("<hive>/<name>") answer 403, like a caller without the hive's get permission.
 	denied map[string]bool
 	// afterGet runs (under the lock) once a hive record has been read, to change it before the caller writes.
-	afterGet func(key string)
+	// answerWrite, when set, may answer a data write itself: applied says whether the record still changes.
+	answerWrite func(hiveWrite) (status int, body any, applied bool)
+	afterGet    func(key string)
 }
 
 type hiveWrite struct {
@@ -155,6 +157,13 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 			send(409, map[string]string{"error": "ETAG_MISMATCH"})
 			return
 		}
+		status, answer, applied := 200, any(map[string]any{}), true
+		if g.answerWrite != nil {
+			if status, answer, applied = g.answerWrite(wr); !applied {
+				send(status, answer)
+				return
+			}
+		}
 		usr := map[string]any{"enabled": true}
 		if wr.usrMtd != nil {
 			usr = wr.usrMtd
@@ -162,7 +171,7 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 			usr = rec["usr_mtd"].(map[string]any)
 		}
 		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": "etag-" + strconv.Itoa(len(g.writes))}}
-		send(200, map[string]any{})
+		send(status, answer)
 	default:
 		send(404, map[string]string{"error": "unexpected hive call " + r.Method + " " + path})
 	}

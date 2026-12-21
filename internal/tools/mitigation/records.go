@@ -1,9 +1,7 @@
 package mitigation
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -166,7 +164,7 @@ func installCatalogRecord(org *lc.Organization, id string, replaceEdited bool) (
 			mtd.Tags = []string{tag}
 		}
 		if err := hive.WriteRecordExact(org, recordHive, id, data, &mtd, hive.CreateOnlyEtag); err != nil {
-			if hive.IsEtagMismatch(err) && storedDataIs(org, id, data) {
+			if hive.IsEtagMismatch(err) && hive.StoredDataIs(org, recordHive, id, data) {
 				// The SDK resent a write that had landed: the record holds exactly what was sent.
 				result["outcome"] = "installed"
 				return tools.SuccessResult(result), nil
@@ -215,7 +213,7 @@ func installCatalogRecord(org *lc.Organization, id string, replaceEdited bool) (
 	}
 	mtd.Tags = tags
 	if err := hive.WriteRecordExact(org, recordHive, id, data, &mtd, current.SysMtd.Etag); err != nil {
-		if hive.IsEtagMismatch(err) && storedDataIs(org, id, data) {
+		if hive.IsEtagMismatch(err) && hive.StoredDataIs(org, recordHive, id, data) {
 			result["outcome"] = "updated"
 			return tools.SuccessResult(result), nil
 		}
@@ -247,7 +245,7 @@ func setRecordStatus(org *lc.Organization, id, status string) (*mcp.CallToolResu
 	data["status"] = status
 	// Data only: the hive keeps the stored metadata (enabled, tags, comment, expiry) as it is.
 	err = hive.WriteRecordExact(org, recordHive, id, data, nil, current.SysMtd.Etag)
-	if err != nil && hive.IsEtagMismatch(err) && storedDataIs(org, id, data) {
+	if err != nil && hive.IsEtagMismatch(err) && hive.StoredDataIs(org, recordHive, id, data) {
 		err = nil
 	}
 	if err != nil {
@@ -261,17 +259,4 @@ func setRecordStatus(org *lc.Organization, id, status string) (*mcp.CallToolResu
 		out["warning"] = fmt.Sprintf("record %q is disabled: the engine treats it as a draft until it is enabled (mitigation_set_record with enabled true)", id)
 	}
 	return tools.SuccessResult(out), nil
-}
-
-// storedDataIs reports whether the record now holds exactly data. A conditional write the SDK resent after its
-// answer was lost fails ETAG_MISMATCH against its own first attempt; reading the record back tells that apart
-// from a write made by someone else.
-func storedDataIs(org *lc.Organization, id string, data lc.Dict) bool {
-	current, err := hive.NewClient(org).Get(lc.HiveArgs{HiveName: recordHive, PartitionKey: org.GetOID(), Key: id})
-	if err != nil {
-		return false
-	}
-	want, err1 := json.Marshal(data)
-	got, err2 := json.Marshal(current.Data)
-	return err1 == nil && err2 == nil && bytes.Equal(want, got)
 }
