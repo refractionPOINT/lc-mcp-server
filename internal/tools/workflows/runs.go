@@ -16,6 +16,10 @@ import (
 
 var outcomes = map[string]bool{"started": true, "queued": true, "pending": true}
 
+// jobStates are the states a job can be in, and the values of workflow_list_jobs' filter.
+var jobStates = []string{"ready", "delayed", "executing", "runner", "approval", "callback", "collect", "signal", "timer", "joining",
+	"subflow", "restore_wait", "needs_resolution", "completed", "failed", "blocked", "timed_out", "cancelled"}
+
 func init() {
 	register("workflow_start_run", Profile,
 		"Start a run of an activated workflow, or add an event to the run that is batching its key. HIGH IMPACT: the run performs the "+
@@ -62,9 +66,14 @@ func init() {
 	register("workflow_list_jobs", ReadonlyProfile,
 		"List a run's jobs (one per step occurrence): `job_id`, `at` ({step_id, path, attempt}), `state`, `reason`, `revision`, `due_ms`, "+
 			"timings and, while waiting on an approval, `approval_id` and `intent_sha256`; a held reservation shows in `held_reservation`. "+
-			"A signal or a decision needs the job's `job_id`, `at` and `revision` from here. Requires workflow.run.get.",
+			"A signal or a decision needs the job's `job_id`, `at` and `revision` from here. To find the step that failed, filter by `state`: "+
+			"failed, blocked, timed_out and needs_resolution, one call each. A job whose step started a child run has its id in "+
+			"`child_run_id`: list the jobs of that run next, and repeat until you reach the step that failed. Pages: the list is complete "+
+			"only when the answer has no `cursor`. A page can have few items or none and still have one, so call again with that `cursor` "+
+			"and the same `state` until there is none. Requires workflow.run.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
+			mcp.WithString("state", mcp.Enum(jobStates...), mcp.Description("Optional. Only jobs in this state, looked for in the whole run.")),
 			mcp.WithString("cursor", mcp.Description("Optional. The previous page's cursor.")),
 			mcp.WithNumber("limit", mcp.Description("Optional. Page size, 1 to 100.")),
 		}, handleListJobs)
@@ -81,7 +90,8 @@ func init() {
 
 	register("workflow_run_graph", ReadonlyProfile,
 		"Per-step aggregates of a run, as the console's canvas shows them: per step its `step_id`, `scope`, `use`, counts by `states`, "+
-			"`attempts`, `branches` taken, first start and last end, `job_ids` and whether values are viewable in the console "+
+			"`attempts`, `branches` taken, first start and last end, `job_ids`, `child_run_ids` (up to 5 of the runs a subflow step started, "+
+			"those behind a failed step first) and whether values are viewable in the console "+
 			"(`values_available`). `scope` pages into a map or spawn. Requires workflow.run.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
@@ -203,7 +213,7 @@ func handleGetRun(ctx context.Context, args map[string]interface{}) (*mcp.CallTo
 }
 
 func handleListJobs(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
-	b := newBody(args).hash("run_id", true).cursor().limit()
+	b := newBody(args).hash("run_id", true).choice("state", jobStates...).cursor().limit()
 	if b.err != nil {
 		return fail(b.err)
 	}

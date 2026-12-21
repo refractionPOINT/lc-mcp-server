@@ -133,6 +133,8 @@ func TestToolsCallTheirRoutesWithOnlyTheirFields(t *testing.T) {
 			map[string]any{"workflow": "score", "state": "waiting", "source_oid": sourceOID, "limit": float64(10)}},
 		{"workflow_get_run", map[string]any{"run_id": runID}, "GET runs/" + runID, nil},
 		{"workflow_list_jobs", map[string]any{"run_id": runID}, "POST runs/" + runID + "/jobs", map[string]any{"run_id": runID}},
+		{"workflow_list_jobs", map[string]any{"run_id": runID, "state": "failed", "cursor": "c1"}, "POST runs/" + runID + "/jobs",
+			map[string]any{"run_id": runID, "state": "failed", "cursor": "c1"}},
 		{"workflow_list_events", map[string]any{"run_id": runID, "job_id": jobID}, "POST runs/" + runID + "/events", map[string]any{"run_id": runID, "job_id": jobID}},
 		{"workflow_run_graph", map[string]any{"run_id": runID}, "POST runs/" + runID + "/graph", map[string]any{"run_id": runID}},
 		{"workflow_cancel_run", map[string]any{"run_id": runID, "expected_revision": "4", "idempotency_key": "c1"}, "POST runs/" + runID + "/cancel",
@@ -167,6 +169,31 @@ func TestToolsCallTheirRoutesWithOnlyTheirFields(t *testing.T) {
 		assert.Equal(t, c.body, bodies[i], c.tool)
 		assert.Empty(t, writes, "%s wrote to a hive", c.tool)
 	}
+}
+
+// The way to a failed step: an empty page keeps its cursor, and the ids of child runs are passed on.
+func TestFailedStepLeadsToItsChildRun(t *testing.T) {
+	g := newGateway(t)
+	child := strings.Repeat("c", 64)
+	g.reply("POST runs/"+runID+"/jobs", 200, map[string]any{"items": []any{}, "cursor": "c2"})
+	res, _ := run(t, "workflow_list_jobs", map[string]any{"run_id": runID, "state": "failed", "cursor": "c1"})
+	require.False(t, res.IsError, text(res))
+	assert.Contains(t, text(res), "c2")
+
+	g.reply("POST runs/"+runID+"/jobs", 200, map[string]any{"items": []any{
+		map[string]any{"job_id": jobID, "at": at, "state": "failed", "revision": "3", "reason": "child_outcome", "child_run_id": child}}})
+	res, _ = run(t, "workflow_list_jobs", map[string]any{"run_id": runID, "state": "failed"})
+	require.False(t, res.IsError, text(res))
+	assert.Contains(t, text(res), child)
+
+	g.reply("POST runs/"+runID+"/graph", 200, map[string]any{"run_id": runID, "items": []any{
+		map[string]any{"step_id": "enrich", "states": map[string]any{"failed": 1}, "child_run_ids": []any{child}}}})
+	res, _ = run(t, "workflow_run_graph", map[string]any{"run_id": runID})
+	require.False(t, res.IsError, text(res))
+	assert.Contains(t, text(res), child)
+
+	reg, _ := tools.GetTool("workflow_list_jobs")
+	assert.Contains(t, reg.Description, "complete only when the answer has no `cursor`")
 }
 
 func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
@@ -219,6 +246,8 @@ func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
 		{"workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "answer", "idempotency_key": "s"}},
 		{"workflow_list_runs", map[string]any{"state": "a\nb"}},
 		{"workflow_list_runs", map[string]any{"source_oid": "not-an-oid"}},
+		{"workflow_list_jobs", map[string]any{"run_id": runID, "state": "succeeded"}},
+		{"workflow_list_jobs", map[string]any{"run_id": runID, "state": "FAILED"}},
 		{"workflow_list_runs", map[string]any{"limit": float64(101)}},
 		{"workflow_list_reviews", map[string]any{"state": "pending"}},
 		{"workflow_list_queue", map[string]any{}},
