@@ -222,6 +222,8 @@ func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
 		{"workflow_list_runs", map[string]any{"limit": float64(101)}},
 		{"workflow_list_reviews", map[string]any{"state": "pending"}},
 		{"workflow_list_queue", map[string]any{}},
+		{"workflow_run_graph", map[string]any{"run_id": runID, "scope": "each"}},
+		{"workflow_run_graph", map[string]any{"run_id": runID, "scope": make([]any, 9)}},
 		{"workflow_rollback", map[string]any{"workflow": "score"}},
 		{"workflow_rollback", map[string]any{"workflow": "score", "back": float64(1), "to": oldSHA}},
 		{"workflow_rollback", map[string]any{"workflow": "score", "back": float64(0)}},
@@ -294,6 +296,15 @@ func TestOnlyVerifiedReceiptsReachAgents(t *testing.T) {
 	g.reply("POST runs/"+runID+"/cancel", 202, map[string]any{"run_id": jobID, "state": "cancelled"})
 	res, _ = run(t, "workflow_cancel_run", map[string]any{"run_id": runID, "expected_revision": "4", "idempotency_key": "c1"})
 	assert.True(t, res.IsError)
+	// A decision binds to the digest the approver read, so the answer must be for the approval asked for.
+	for _, answer := range []map[string]any{
+		{"approval_id": jobID, "intent_sha256": intent},
+		{"approval_id": approval, "intent_sha256": "x"},
+	} {
+		g.reply("POST runs/"+runID+"/approvals/"+approval, 200, answer)
+		res, _ = run(t, "workflow_get_approval", map[string]any{"run_id": runID, "approval_id": approval})
+		assert.True(t, res.IsError, "%v", answer)
+	}
 	g.reply("GET activations/score", 200, map[string]any{"workflow": "other", "state": "ready"})
 	res, _ = run(t, "workflow_status", map[string]any{"workflow": "score"})
 	assert.True(t, res.IsError)
@@ -408,7 +419,7 @@ func TestRollbackWritesTheReleaseWithTodaysLiveControls(t *testing.T) {
 	assert.Equal(t, "ready", out["status"].(map[string]any)["state"])
 	calls, bodies, writes := g.snapshot()
 	assert.Equal(t, []string{"POST releases/history", "POST releases/history", "GET activations/score"}, calls)
-	assert.Equal(t, map[string]any{"workflow": "score", "cursor": "next"}, bodies[1])
+	assert.Equal(t, map[string]any{"workflow": "score", "limit": float64(100), "cursor": "next"}, bodies[1])
 	require.Len(t, writes, 1)
 	assert.Equal(t, "p1", writes[0].etag, "the write is conditional on the record just read")
 	assert.Equal(t, map[string]any{
@@ -471,12 +482,22 @@ func TestRollbackRefusals(t *testing.T) {
 		g.afterGet = func(key string) { g.records[key]["sys_mtd"] = map[string]any{"etag": "p2"} }
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError, "a write over a changed record is refused")
-		assert.Contains(t, text(res), "the policy write failed")
+		assert.Contains(t, text(res), "the policy changed after it was read")
+		assert.NotContains(t, text(res), "outcome is unknown")
 		calls, _, writes := g.snapshot()
 		require.Len(t, writes, 1)
 		assert.Equal(t, "p1", writes[0].etag)
 		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"], "the other writer's record is kept")
 		assert.NotContains(t, calls, "GET activations/score")
+	})
+	t.Run("another workflow's history", func(t *testing.T) {
+		g := newGateway(t)
+		g.reply("POST releases/history", 200, map[string]any{"workflow": "other", "items": history()})
+		g.seed(policyHive, "score", livePolicy, "p1")
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError)
+		_, _, writes := g.snapshot()
+		assert.Empty(t, writes)
 	})
 	t.Run("no policy", func(t *testing.T) {
 		g := newGateway(t)
