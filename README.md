@@ -170,10 +170,10 @@ The server organizes tools into profiles for different use cases:
 | **mitigation_readonly** | Mitigations reads | Status, pipeline, proposals, catalog, exposure, authoring kit, record validation, records and configuration |
 | **app_control** | Application Control and Network Control | Observations and their triage, allow rules, readiness, and the policies and rules of both products |
 | **app_control_readonly** | Application and Network Control reads | Observations, readiness, signers, policies and rules |
-| **workflows** (off by default) | Workflows authoring and runs | Language catalog, validation, mocked simulation, story JSON import (draft only), store definitions as drafts with revisions and rollback, start, read, search, replay offline, cancel, recover and signal runs, batch impact simulation, operations summary, monitor alerts, reconciliation of unknown writes, revision reviews and the shared library (tests, canvas, templates). No approval decisions or policy writes. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
-| **workflows_readonly** (off by default) | Workflows reads | Definitions with their digests, policies, runs, the operations summary, monitor alerts, revision reviews, the library and shared connection and table schemas |
-| **workflows_approval** (off by default) | Workflow approvals | Inspect the run inbox and approve or deny pending steps |
-| **workflows_policy** (off by default) | Workflow policies | Review definitions and write the policies (pinned digest, triggers, identity, hosts, extensions, connections, webhook secret, inspection, governance, monitoring, tables, AI and private actions) that let them run, manage shared connections and table schemas, decide revision reviews and check granted connections |
+| **workflows** (off by default) | Workflows runs | Start runs (keyed signal-or-start, delay, flush), cancel and signal runs, and every read: activation status, releases, reviews, runs, jobs, events, run graphs, health, key queues, operations and monitor alerts. No approval decisions or policy writes; authoring and publishing stay in the CLI and infrastructure as code. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
+| **workflows_readonly** (off by default) | Workflows reads | Activation status, current release and history, reviews awaiting a reviewer, runs, jobs, events, run graphs, health, key queues, operations and monitor alerts |
+| **workflows_approval** (off by default) | Workflow approvals | Inspect runs and a pending approval, and approve or deny it |
+| **workflows_policy** (off by default) | Workflow policies | Activation status, releases and reviews, and roll a policy back to a retained release (one conditional `workflow_policy` write that keeps today's live controls) |
 | **all** | All profiles combined | Full platform access |
 
 ## Configuration

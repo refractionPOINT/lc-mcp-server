@@ -24,7 +24,7 @@ func TestApplyFeatureGatesRemovesOnlyTheWorkflowsProfilesWhileOff(t *testing.T) 
 			"live_investigation": {"run_lcql_query"},
 			"workflows":          {"workflow_start_run"},
 			"workflows_readonly": {"workflow_get_run"},
-			"workflows_policy":   {"workflow_policy_set"},
+			"workflows_policy":   {"workflow_rollback"},
 			"workflows_approval": {"workflow_decide"},
 		}
 	}

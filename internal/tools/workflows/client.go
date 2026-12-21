@@ -24,7 +24,7 @@ import (
 // a decision or a cancel is sent exactly once. A lost answer to a start is recovered by calling it again with the
 // SAME idempotency_key, which the caller chose; this client never does that on its own.
 //
-// Request bodies carry workflow definitions, inputs and mocked outputs, which may hold sensitive values: nothing
+// Request bodies carry run inputs and signal values, which may hold sensitive values: nothing
 // here logs a request or an answer.
 
 // httpClient never follows a redirect: a redirect would carry the caller's token somewhere the gateway did not name.
@@ -72,7 +72,7 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 		}
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
-		enc.SetEscapeHTML(false) // Keep story expressions like <<value>> within the request budget.
+		enc.SetEscapeHTML(false) // Send inputs as written, within the request budget.
 		if err := enc.Encode(body); err != nil {
 			return nil, fmt.Errorf("cannot encode the request as JSON")
 		}
