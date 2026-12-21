@@ -89,8 +89,8 @@ given is refused, so an agent never loops on a page.
   `run_id` yet).
 
 `delay_seconds` (0 to 604800) or `start_at_ms` (not both) holds a new run's start, so later events for the same key
-join it. Keyed inputs are at most 16 KiB. `flush: true` asks a collecting run for the key to stop collecting and go on now. `workflow_list_queue`
-shows the keys waiting, and `workflow_health` the backlog.
+join it. Keyed inputs are at most 16 KiB. `flush: true` asks a collecting run for the key to stop collecting and go on
+now. `workflow_list_queue` shows the keys waiting, and `workflow_health` the backlog.
 
 The tool checks the receipt before returning it: the state, a known outcome, the same key, and a `run_id` unless the
 start is pending. Anything else is reported as an unknown outcome.

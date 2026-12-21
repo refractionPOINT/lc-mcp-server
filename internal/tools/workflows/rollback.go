@@ -19,7 +19,7 @@ import (
 
 const policyHive = "workflow_policy"
 
-// maxHistoryPages bounds the history read: keep_releases is at most 100, so 10 pages of the default size cover it.
+// maxHistoryPages bounds the history read: keep_releases is at most 100, one full page.
 const maxHistoryPages = 10
 
 // liveControls are the policy fields that change without a new release (contract LiveControls). A rollback keeps
@@ -78,6 +78,10 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return fail(err)
 	}
 	warning, err := hive.SetRecord(org, hive.RecordWrite{HiveName: policyHive, Key: name, Data: policy, ETag: current.SysMtd.Etag})
+	if hive.IsEtagMismatch(err) {
+		// The Hive client may repeat a write whose answer was lost, so the change can be this rollback's own.
+		return fail(errors.New("the write was refused because the policy changed after it was read: read workflow_current_release to see what is selected now before trying again"))
+	}
 	if err != nil {
 		return failWrite(fmt.Errorf("the policy write failed: %w", err), "read workflow_status and workflow_current_release to see which release is selected before trying again")
 	}
@@ -102,7 +106,7 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 // releaseHistory reads every retained release of a policy, newest first.
 func releaseHistory(ctx context.Context, name string) ([]map[string]interface{}, error) {
 	var entries []map[string]interface{}
-	body := map[string]interface{}{"workflow": name}
+	body := map[string]interface{}{"workflow": name, "limit": maxPage}
 	for i := 0; i < maxHistoryPages; i++ {
 		out, err := do(ctx, call{method: http.MethodPost, suffix: "releases/history", body: body})
 		if err == nil {
@@ -125,7 +129,7 @@ func releaseHistory(ctx context.Context, name string) ([]map[string]interface{},
 		if cursor == "" {
 			return entries, nil
 		}
-		body = map[string]interface{}{"workflow": name, "cursor": cursor}
+		body = map[string]interface{}{"workflow": name, "limit": maxPage, "cursor": cursor}
 	}
 	return nil, errors.New("the release history is longer than expected")
 }
