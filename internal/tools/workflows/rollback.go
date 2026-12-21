@@ -33,8 +33,8 @@ func init() {
 	register("workflow_rollback", PolicyProfile,
 		"Roll a workflow back to a release its policy retains, with one Hive write of `workflow_policy/<workflow>`. HIGH IMPACT: new runs "+
 			"use the older package, profile and grants at once. Only roll back when the user asked for it. Give `back` (1 = the release "+
-			"before the live one) or `to` (an exact release_sha256 from workflow_release_history). The written policy is that release's "+
-			"executable fields with today's live controls (paused, limits, queue, source_orgs, keep_releases, owner, monitor), and the write "+
+			"before the live one; needs a live release) or `to` (an exact release_sha256 from workflow_release_history). The written policy is that release's "+
+			"executable fields with today's live controls (paused, the max_* limits, queue, source_orgs, keep_releases, owner, monitor), and the write "+
 			"is conditional on the record the tool just read, so a concurrent change is refused instead of overwritten. A release older than "+
 			"keep_releases is gone: re-publish that commit instead. Returns the chosen release and the activation status after the write "+
 			"(check that `state` is ready). Infrastructure as code that writes the policy later replaces this. Requires workflow_policy.get "+
@@ -55,14 +55,6 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		return fail(b.err)
 	}
 	name := b.out["workflow"].(string)
-	history, err := releaseHistory(ctx, name)
-	if err != nil {
-		return fail(err)
-	}
-	entry, err := chooseRelease(history, b.out["to"], b.out["back"])
-	if err != nil {
-		return fail(err)
-	}
 	org, err := tools.GetOrganization(ctx)
 	if err != nil {
 		return fail(fmt.Errorf("cannot get organization: %w", err))
@@ -70,6 +62,15 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	current, err := hive.NewClient(org).Get(lc.HiveArgs{HiveName: policyHive, PartitionKey: org.GetOID(), Key: name})
 	if err != nil || current == nil || current.SysMtd.Etag == "" {
 		return fail(fmt.Errorf("cannot read the live policy of %q, so nothing was written", name))
+	}
+	// The history is read after the record, so the conditional write also covers any change made while it is read.
+	history, err := releaseHistory(ctx, name)
+	if err != nil {
+		return fail(err)
+	}
+	entry, err := chooseRelease(history, b.out["to"], b.out["back"])
+	if err != nil {
+		return fail(err)
 	}
 	release, _ := entry["policy"].(map[string]interface{})
 	policy, err := rollbackPolicy(release, current.Data)
@@ -149,10 +150,10 @@ func chooseRelease(history []map[string]interface{}, to, back interface{}) (map[
 				break
 			}
 		}
-		index := live + int(back.(int64))
 		if live < 0 {
-			index = int(back.(int64)) - 1
+			return nil, errors.New("no release is live, so there is nothing to count back from: give the release_sha256 to select in to")
 		}
+		index := live + int(back.(int64))
 		if index >= len(history) {
 			return nil, fmt.Errorf("the policy retains only %d releases", len(history))
 		}

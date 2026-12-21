@@ -27,8 +27,9 @@ func init() {
 			"isolating a device or suspending a user). Only send a decision the user made explicitly for this run and approval: never decide "+
 			"on the user's behalf, and never approve to unblock a run you started. Read it first (workflow_get_approval) and pass its "+
 			"`intent_sha256`, so the decision binds to exactly what the user saw; take `job_id`, `at` and `revision` from the waiting job in "+
-			"workflow_list_jobs. With a quorum each vote must come from a different person. Sent once and never retried. Requires "+
-			"workflow.run.get and workflow.approve.",
+			"workflow_list_jobs. The caller cannot decide a run they started or gave input to (a keyed event or a signal), and with a "+
+			"quorum each vote must come from a different person. A user and all of that user's API keys are one person; an organization API "+
+			"key is its own. Sent once and never retried. Requires workflow.run.get and workflow.approve.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
 			mcp.WithString("job_id", mcp.Required(), mcp.Description("The waiting job's id.")),

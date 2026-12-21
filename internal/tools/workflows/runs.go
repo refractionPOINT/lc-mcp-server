@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
@@ -30,7 +31,7 @@ func init() {
 		[]mcp.ToolOption{
 			mcp.WithString("workflow", mcp.Required(), mcp.Description("The workflow's name.")),
 			mcp.WithString("idempotency_key", mcp.Required(), mcp.Description("A key the user chose for this start, at most 128 bytes, no control characters. Never invent a new one to retry a start whose outcome is unknown.")),
-			mcp.WithObject("inputs", mcp.Required(), mcp.Description("The run's inputs, matching the workflow's input schema ({} when it takes none).")),
+			mcp.WithObject("inputs", mcp.Required(), mcp.Description("The run's inputs, matching the workflow's input schema ({} when it takes none). With a key, at most 16 KiB.")),
 			mcp.WithString("key", mcp.Description("Optional. Batching key: events with the same key (from the same org) go to one run. 1 to 256 bytes, no control characters.")),
 			mcp.WithNumber("delay_seconds", mcp.Description("Optional. With a key: hold a new run this many seconds (0 to 604800) so events coalesce.")),
 			mcp.WithNumber("start_at_ms", mcp.Description("Optional. Hold the new run until this epoch time in milliseconds (at most 7 days ahead). Not with delay_seconds.")),
@@ -101,7 +102,7 @@ func init() {
 
 	register("workflow_signal_run", Profile,
 		"Deliver a named signal to a run that waits for it (`await w.signal(...)` in the flow). HIGH IMPACT: the value becomes the waiting "+
-			"step's result and the run goes on to its next steps, which may include real effects. Only send a value the user gave. Take `job_id`, "+
+			"step's result and the run goes on to its next steps, which may include real effects. Whoever sends a signal cannot approve that run's effects. Only send a value the user gave. Take `job_id`, "+
 			"`at` and `revision` from the waiting job in workflow_list_jobs. Sent once, never retried. Requires workflow.run.get and workflow.exec.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
@@ -109,7 +110,7 @@ func init() {
 			mcp.WithObject("at", mcp.Required(), mcp.Description("The waiting job's `at` object, unchanged.")),
 			mcp.WithString("expected_revision", mcp.Required(), mcp.Description("The waiting job's revision.")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("The signal name the step waits for.")),
-			mcp.WithObject("value", mcp.Required(), mcp.Description("The signal's value as a JSON object.")),
+			mcp.WithAny("value", mcp.Required(), mcp.Description("The signal's value: any JSON value (an object, list, string, number, boolean or null), at most 64 KiB, in the shape the step expects. Send an object as an object, not as a string holding JSON.")),
 			mcp.WithString("idempotency_key", mcp.Required(), mcp.Description("A key for this signal, at most 128 bytes.")),
 		}, handleSignalRun)
 }
@@ -118,7 +119,7 @@ func handleStartRun(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	b := newBody(args).workflow("workflow", true).idempotencyKey().object("inputs", true).
 		integer("delay_seconds", 0, maxDelaySeconds).integer("start_at_ms", 1, 1<<53-1).flag("flush")
 	key, present, err := str(args, "key", false)
-	if err == nil && present && !textOK(key, maxRunKeyBytes) {
+	if err == nil && present && (len(key) > maxRunKeyBytes || !utf8.ValidString(key) || !runKeyRe.MatchString(key)) {
 		err = errors.New("key must be 1 to 256 bytes without control characters")
 	}
 	b.set("key", key, err, present)
@@ -257,7 +258,7 @@ func handleCancelRun(ctx context.Context, args map[string]interface{}) (*mcp.Cal
 
 func handleSignalRun(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 	b := newBody(args).hash("run_id", true).hash("job_id", true).occurrence().revision("expected_revision").
-		object("value", true).idempotencyKey()
+		value("value").idempotencyKey()
 	name, present, err := str(args, "name", true)
 	if err == nil && !workflowNameRe.MatchString(name) {
 		err = errors.New("name must be the signal's name: a lowercase letter, then lowercase letters, digits, '_' or '-'")

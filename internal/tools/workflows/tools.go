@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"regexp"
 	"unicode"
 	"unicode/utf8"
@@ -40,6 +39,8 @@ var (
 	oidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	// decRe is a decimal revision as the API writes it.
 	decRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})$`)
+	// runKeyRe is a batching key's characters: anything but the ASCII control characters, as the API takes it.
+	runKeyRe = regexp.MustCompile(`^[^\x00-\x1f\x7f]+$`)
 )
 
 const (
@@ -96,7 +97,7 @@ func fail(err error) (*mcp.CallToolResult, error) {
 // service took it, the error says so and how to find out, instead of inviting a blind retry.
 func failWrite(err error, check string) (*mcp.CallToolResult, error) {
 	var gw *gatewayError
-	if errors.As(err, &gw) && gw.Status < 500 && gw.Status != http.StatusRequestTimeout {
+	if errors.As(err, &gw) && !gw.unknownOutcome() {
 		return fail(err)
 	}
 	return tools.ErrorResult(err.Error() + ". The outcome is unknown: do not repeat the call blindly; " + check), nil
@@ -256,6 +257,15 @@ func (b *body) object(name string, required bool) *body {
 		return b.set(name, nil, fmt.Errorf("%s must be a JSON object", name), false)
 	}
 	return b.set(name, m, nil, true)
+}
+
+// value is a required field of any JSON type. A present null is a value.
+func (b *body) value(name string) *body {
+	v, present := b.args[name]
+	if !present {
+		return b.set(name, nil, fmt.Errorf("%s is required: any JSON value", name), false)
+	}
+	return b.set(name, v, nil, true)
 }
 
 // occurrence is a job's `at` ({step_id, path, attempt}) exactly as workflow_list_jobs returned it.

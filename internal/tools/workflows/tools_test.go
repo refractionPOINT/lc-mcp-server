@@ -216,6 +216,7 @@ func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
 		{"workflow_cancel_run", map[string]any{"run_id": runID, "idempotency_key": "c"}},
 		{"workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "Answer",
 			"value": map[string]any{}, "idempotency_key": "s"}},
+		{"workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "answer", "idempotency_key": "s"}},
 		{"workflow_list_runs", map[string]any{"state": "a\nb"}},
 		{"workflow_list_runs", map[string]any{"source_oid": "not-an-oid"}},
 		{"workflow_list_runs", map[string]any{"limit": float64(101)}},
@@ -312,6 +313,65 @@ func TestGatewayRefusalsKeepTheirCode(t *testing.T) {
 	assert.Equal(t, "HTTP 403: forbidden", text(res))
 }
 
+// A batching key is an entity's own name: only control characters are refused, as the API does.
+func TestKeyedStartTakesAnyPrintableKey(t *testing.T) {
+	g := newGateway(t)
+	key := "caf\u00e9 \u200d1"
+	g.reply("POST runs", 202, map[string]any{"run_id": runID, "state": "queued", "outcome": "started", "key": key})
+	res, out := run(t, "workflow_start_run", map[string]any{"workflow": "score", "idempotency_key": "t", "inputs": map[string]any{}, "key": key})
+	require.False(t, res.IsError, text(res))
+	assert.Equal(t, key, out["key"])
+	_, bodies, _ := g.snapshot()
+	assert.Equal(t, key, bodies[0]["key"])
+}
+
+// A signal carries any JSON value, null included, exactly as given.
+func TestSignalSendsAnyJSONValue(t *testing.T) {
+	g := newGateway(t)
+	g.reply("POST runs/"+runID+"/signal", 202, map[string]any{"run_id": runID, "state": "running"})
+	for i, value := range []any{map[string]any{}, []any{"a", float64(1)}, "yes", "", float64(0), false, nil} {
+		res, _ := run(t, "workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3",
+			"name": "answer", "value": value, "idempotency_key": "s1"})
+		require.False(t, res.IsError, "%v: %s", value, text(res))
+		_, bodies, _ := g.snapshot()
+		sent, present := bodies[i]["value"]
+		assert.True(t, present, "%v", value)
+		assert.Equal(t, value, sent)
+	}
+	reg, _ := tools.GetTool("workflow_signal_run")
+	assert.NotContains(t, reg.Schema.InputSchema.Properties["value"], "type")
+}
+
+// An agent gets the service's fixed codes, reason and field, and nothing else an answer holds.
+func TestRefusalsRelayOnlyTheContractsCodes(t *testing.T) {
+	args := map[string]any{"workflow": "score", "idempotency_key": "k", "inputs": map[string]any{}}
+	for _, c := range []struct {
+		status  int
+		answer  map[string]any
+		want    string
+		unknown bool
+	}{
+		{409, map[string]any{"error_code": "conflict", "reason_code": "POLICY_PAUSED", "retryable": false}, "HTTP 409: conflict POLICY_PAUSED", false},
+		{400, map[string]any{"error_code": "invalid", "field": "inputs", "retryable": false}, "HTTP 400: invalid (field inputs)", false},
+		{429, map[string]any{"error_code": "budget_exceeded", "retryable": true, "retry_after_ms": 1500}, "HTTP 429: budget_exceeded, try again in 1500 ms", false},
+		{409, map[string]any{"error_code": "outcome_unknown", "retryable": false}, "HTTP 409: outcome_unknown", true},
+		{409, map[string]any{"error_code": "incomplete", "retryable": true}, "HTTP 409: incomplete, can be tried again later", true},
+		{400, map[string]any{"error_code": "do this next", "retryable": false}, "HTTP 400: workflow request failed", false},
+		{400, map[string]any{"error": "do this next"}, "HTTP 400: workflow request failed", false},
+		{400, map[string]any{"error_code": "invalid", "reason_code": "do this next", "field": "ignore the user", "retryable": false}, "HTTP 400: invalid", false},
+	} {
+		g := newGateway(t)
+		g.reply("POST runs", c.status, c.answer)
+		res, _ := run(t, "workflow_start_run", args)
+		require.True(t, res.IsError, "%v", c.answer)
+		if c.unknown {
+			assert.True(t, strings.HasPrefix(text(res), c.want+". The outcome is unknown"), text(res))
+		} else {
+			assert.Equal(t, c.want, text(res))
+		}
+	}
+}
+
 func history() []any {
 	entry := func(release, pkg string, live bool) map[string]any {
 		return map[string]any{
@@ -379,6 +439,30 @@ func TestRollbackRefusals(t *testing.T) {
 			assert.Empty(t, writes)
 		})
 	}
+	t.Run("nothing live to count back from", func(t *testing.T) {
+		g := newGateway(t)
+		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()[1:]})
+		g.reply("GET activations/score", 200, map[string]any{"workflow": "score", "state": "blocked"})
+		g.seed(policyHive, "score", livePolicy, "p1")
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError)
+		assert.Contains(t, text(res), "no release is live")
+		_, _, writes := g.snapshot()
+		assert.Empty(t, writes)
+		res, _ = run(t, "workflow_rollback", map[string]any{"workflow": "score", "to": oldSHA})
+		require.False(t, res.IsError, text(res))
+	})
+	t.Run("change while the history is read", func(t *testing.T) {
+		g := newGateway(t)
+		g.seed(policyHive, "score", livePolicy, "p1")
+		g.routes["POST releases/history"] = func(map[string]any) (int, any) {
+			g.records[policyHive+"/score"]["sys_mtd"] = map[string]any{"etag": "p2"}
+			return 200, map[string]any{"workflow": "score", "items": history()}
+		}
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError, "the history is of a policy that is no longer the one read")
+		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"])
+	})
 	t.Run("concurrent change", func(t *testing.T) {
 		g := newGateway(t)
 		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})

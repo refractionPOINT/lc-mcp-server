@@ -89,7 +89,7 @@ given is refused, so an agent never loops on a page.
   `run_id` yet).
 
 `delay_seconds` (0 to 604800) or `start_at_ms` (not both) holds a new run's start, so later events for the same key
-join it. `flush: true` asks a collecting run for the key to stop collecting and go on now. `workflow_list_queue`
+join it. Keyed inputs are at most 16 KiB. `flush: true` asks a collecting run for the key to stop collecting and go on now. `workflow_list_queue`
 shows the keys waiting, and `workflow_health` the backlog.
 
 The tool checks the receipt before returning it: the state, a known outcome, the same key, and a `run_id` unless the
@@ -100,13 +100,14 @@ start is pending. Anything else is reported as an unknown outcome.
 `workflow_rollback` selects a retained release again, with one Hive write. Give `back` (1 = the release before the
 live one) or `to` (a `release_sha256` from `workflow_release_history`). The tool:
 
-1. reads the policy's retained history,
-2. reads the live `workflow_policy/<workflow>` record,
+1. reads the live `workflow_policy/<workflow>` record,
+2. reads the policy's retained history,
 3. writes that release's executable fields (package, profile, grants, review) with **today's** live controls, so a
-   pause, limits or a queue set since that release stay as they are, and
+   pause, `max_*` limits or a queue set since that release stay as they are, and
 4. reads the activation status, which it returns (check that `state` is `ready`).
 
-The write carries the etag of the record read in step 2. A concurrent change is refused, not overwritten. A release
+The write carries the etag of the record read in step 1. A concurrent change is refused, not overwritten. When no
+release is live there is nothing to count back from: use `to`. A release
 older than `keep_releases` is gone: publish its commit again instead. Infrastructure as code that writes the policy
 later replaces the rollback, so record the rollback in the code as well.
 
@@ -114,13 +115,20 @@ later replaces the rollback, so record the rollback in the code as well.
 
 A step that needs an approval waits with an `approval_id`. `workflow_get_approval` shows what the decision covers and
 its `intent_sha256`. `workflow_decide` sends `approve` or `deny` with that digest, so a decision only applies to what
-the approver saw. With a quorum each vote must come from a different person. The descriptions tell the agent never to
-decide on the user's behalf.
+the approver saw. Nobody can decide a run they started or gave input to (a keyed event or a signal), and with a quorum
+each vote must come from a different person. A user and all of that user's API keys are one person; an organization API
+key is its own. The descriptions tell the agent never to decide on the user's behalf.
+
+## Signals
+
+`workflow_signal_run` answers a step that waits for a named signal. `value` is any JSON value, `null` included, up to
+64 KiB, and it becomes the step's result.
 
 ## No live values reach an agent
 
 Workflows handle detection data, table records and secrets. The tools return run state, ids, timings, counts and the
-shape of a run, never a step's inputs or outputs, a table record's values or a flag's value. A person reads those in
+shape of a run, never a step's inputs or outputs, a table record's values or a flag's value. The one exception is
+`workflow_get_approval`, which shows the argument fields the approver must see. A person reads those in
 the console or with `limacharlie workflow run io` and `limacharlie workflow records`, which check the same
 permissions. Changing a flag or a table record is a CLI or infrastructure-as-code action.
 
@@ -134,7 +142,9 @@ permissions. Changing a flag or a table record is a CLI or infrastructure-as-cod
   delays, cursors and page sizes are validated locally. A bad argument never reaches the gateway.
 - **The high-impact tools say so.** `workflow_start_run`, `workflow_signal_run`, `workflow_decide` and
   `workflow_rollback` are marked HIGH IMPACT and act only on the user's explicit request.
-- **Refusals keep their status.** A gateway refusal comes back as `HTTP <status>: <error>`.
+- **Refusals keep their reason.** A refusal comes back as `HTTP <status>: <error code> <reason>`, with the field at fault
+  and when to try again if the API gave them, for example `HTTP 409: conflict POLICY_PAUSED`. No other text of the
+  answer is passed on.
 
 ## Typical loop
 
