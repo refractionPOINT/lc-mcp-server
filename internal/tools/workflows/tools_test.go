@@ -422,6 +422,7 @@ func TestRollbackWritesTheReleaseWithTodaysLiveControls(t *testing.T) {
 	assert.Equal(t, map[string]any{"workflow": "score", "limit": float64(100), "cursor": "next"}, bodies[1])
 	require.Len(t, writes, 1)
 	assert.Equal(t, "p1", writes[0].etag, "the write is conditional on the record just read")
+	assert.Equal(t, "v-p1", writes[0].version, "the gateway says when the outcome of a guarded write is unknown")
 	assert.Equal(t, map[string]any{
 		"version": float64(3), "package_sha256": olderSHA, "profile_sha256": olderSHA, "profile": "default", "allow_manual": true,
 		// Live controls are today's: the old pause does not come back, the old limit does not either.
@@ -515,46 +516,51 @@ func TestRollbackRefusals(t *testing.T) {
 
 // The answers of a write that was refused or whose fate is not known, in the service's own bodies.
 func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
-	again := "use `to` = " + oldSHA + ", not `back`"
+	const refused, unknown = "refused and nothing was written: HTTP ", "the policy write failed: HTTP "
+	contract := func(status int, code, reason string) map[string]any {
+		return map[string]any{"error_code": code, "reason_code": reason, "field": "package_sha256", "retryable": reason == "PACKAGE_PENDING", "http_status": status, "error": reason}
+	}
 	for name, c := range map[string]struct {
 		status  int
 		answer  map[string]any
+		applied bool
 		want    string
-		unknown bool
 	}{
-		"package pending": {409, map[string]any{"error_code": "conflict", "reason_code": "PACKAGE_PENDING", "field": "package_sha256", "retryable": true, "http_status": 409, "error": "PACKAGE_PENDING"},
-			"refused and nothing was written: HTTP 409: conflict PACKAGE_PENDING (field package_sha256), can be tried again later", false},
-		"failed tests": {422, map[string]any{"error_code": "unprocessable", "reason_code": "TEST_FAILED", "retryable": false, "http_status": 422, "error": "TEST_FAILED"},
-			"refused and nothing was written: HTTP 422: unprocessable TEST_FAILED", false},
-		"denied": {403, map[string]any{"error_code": "denied", "retryable": false, "http_status": 403, "error": "denied"},
-			"refused and nothing was written: HTTP 403: denied", false},
-		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long"}, "refused and nothing was written: api error: 400 Bad Request", false},
-		"unknown":             {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, "the policy write failed", true},
+		"package pending":     {409, contract(409, "conflict", "PACKAGE_PENDING"), false, refused + "409: conflict PACKAGE_PENDING (field package_sha256), can be tried again later"},
+		"failed tests":        {422, contract(422, "unprocessable", "TEST_FAILED"), false, refused + "422: unprocessable TEST_FAILED (field package_sha256)"},
+		"cannot check now":    {503, contract(503, "unavailable", "SITE_UNAVAILABLE"), false, refused + "503: unavailable SITE_UNAVAILABLE"},
+		"not allowed":         {403, map[string]any{"error": "forbidden"}, false, refused + "403: forbidden"},
+		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long", "retry": false}, false, refused + "400: INVALID - queue is too long"},
+		"outcome unknown":     {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
+		// Nothing says that this one was not written, and its text is not shown.
+		"other refusal": {400, map[string]any{"error": "dial tcp 10.0.0.1:6379: connection refused", "retry": true}, true, unknown + "400"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGateway(t)
 			g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
 			g.seed(policyHive, "score", livePolicy, "p1")
-			g.answerWrite = func(hiveWrite) (int, any, bool) { return c.status, c.answer, false }
+			g.answerWrite = func(hiveWrite) (int, any, bool) { return c.status, c.answer, c.applied }
 			res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 			require.True(t, res.IsError)
 			assert.Contains(t, text(res), c.want)
-			assert.Contains(t, text(res), again)
+			assert.Contains(t, text(res), "use `to` = "+oldSHA+", not `back`")
 			assert.NotContains(t, text(res), "the policy changed")
-			assert.Equal(t, c.unknown, strings.Contains(text(res), "outcome is unknown"), text(res))
+			assert.NotContains(t, text(res), "10.0.0.1")
+			assert.Equal(t, c.applied, strings.Contains(text(res), "outcome is unknown"), text(res))
+			_, _, writes := g.snapshot()
+			assert.Len(t, writes, 1, "a policy write is never sent again")
 		})
 	}
 }
 
-// The write landed, its answer was lost and the Hive client sent it again: the refusal is of its own etag.
-func TestRollbackRecognisesItsOwnResentWrite(t *testing.T) {
+// An edit that restores the same content keeps the etag; only the write version shows it.
+func TestRollbackRefusesAChangedWriteVersion(t *testing.T) {
 	g := newGateway(t)
 	g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
-	g.reply("GET activations/score", 200, map[string]any{"workflow": "score", "state": "ready", "release_sha256": oldSHA})
 	g.seed(policyHive, "score", livePolicy, "p1")
-	g.answerWrite = func(hiveWrite) (int, any, bool) { return 409, map[string]any{"error": "ETAG_MISMATCH"}, true }
-	res, out := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
-	require.False(t, res.IsError, text(res))
-	assert.Equal(t, oldSHA, out["release_sha256"])
-	assert.Equal(t, "ready", out["status"].(map[string]any)["state"])
+	g.afterGet = func(key string) { g.records[key]["sys_mtd"] = map[string]any{"etag": "p1", "write_version": "v-other"} }
+	res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+	require.True(t, res.IsError)
+	assert.Contains(t, text(res), "the policy changed after it was read")
+	assert.NotContains(t, text(res), "outcome is unknown")
 }

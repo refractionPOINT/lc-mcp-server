@@ -106,12 +106,12 @@ live one) or `to` (a `release_sha256` from `workflow_release_history`). The tool
    pause, `max_*` limits or a queue set since that release stay as they are, and
 4. reads the activation status, which it returns (check that `state` is `ready`).
 
-The write carries the etag of the record read in step 1. A concurrent change is refused, not overwritten. A write
-that fails says whether it was refused (nothing was written, with the reason) or its outcome is unknown, and names the
-release it chose: try again with `to`, because `back` counts from whatever is live by then. When no
-release is live there is nothing to count back from: use `to`. A release
-older than `keep_releases` is gone: publish its commit again instead. Infrastructure as code that writes the policy
-later replaces the rollback, so record the rollback in the code as well.
+The write is guarded by the etag and the write version of the record read in step 1, and is sent once. A concurrent
+change is refused, not overwritten. A write that fails says whether it was refused (nothing was written, with the
+reason) or its outcome is unknown, and names the release it chose: try again with `to`, because `back` counts from
+whatever is live by then. When no release is live there is nothing to count back from: use `to`. A release older
+than `keep_releases` is gone: publish its commit again instead. Infrastructure as code that writes the policy later
+replaces the rollback, so record the rollback in the code as well.
 
 ## Approvals
 

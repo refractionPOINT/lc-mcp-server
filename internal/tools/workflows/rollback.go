@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,8 +61,8 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	if err != nil {
 		return fail(fmt.Errorf("cannot get organization: %w", err))
 	}
-	current, err := hive.NewClient(org).Get(lc.HiveArgs{HiveName: policyHive, PartitionKey: org.GetOID(), Key: name})
-	if err != nil || current == nil || current.SysMtd.Etag == "" {
+	current, err := readPolicy(ctx, org, name)
+	if err != nil {
 		return fail(fmt.Errorf("cannot read the live policy of %q, so nothing was written", name))
 	}
 	// The history is read after the record, so the conditional write also covers any change made while it is read.
@@ -78,12 +79,7 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	if err != nil {
 		return fail(err)
 	}
-	warning, err := hive.SetRecord(org, hive.RecordWrite{HiveName: policyHive, Key: name, Data: policy, ETag: current.SysMtd.Etag})
-	if hive.IsEtagMismatch(err) && hive.StoredDataIs(org, policyHive, name, policy) {
-		// The Hive client repeated a write whose answer was lost, and the first one had landed.
-		err = nil
-	}
-	if err != nil {
+	if err := writePolicy(ctx, org, name, policy, current); err != nil {
 		return failRollback(err, stringOf(entry["release_sha256"]))
 	}
 	out := map[string]interface{}{
@@ -91,9 +87,6 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 		"release_sha256": entry["release_sha256"],
 		"package_sha256": entry["package_sha256"],
 		"profile":        entry["profile"],
-	}
-	if warning != "" {
-		out["warning"] = warning
 	}
 	status, err := do(ctx, call{method: http.MethodGet, suffix: "activations/" + url.PathEscape(name)})
 	if err != nil {
@@ -104,25 +97,85 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	return tools.SuccessResult(out), nil
 }
 
+// policyRecord is the policy record as read. The write is conditional on both its etag and its write version.
+type policyRecord struct {
+	Data   map[string]interface{} `json:"data"`
+	SysMtd struct {
+		Etag         string `json:"etag"`
+		WriteVersion string `json:"write_version"`
+	} `json:"sys_mtd"`
+}
+
+func policyRoute(org *lc.Organization, name string) string {
+	return "hive/" + policyHive + "/" + url.PathEscape(org.GetOID()) + "/" + url.PathEscape(name) + "/data"
+}
+
+func readPolicy(ctx context.Context, org *lc.Organization, name string) (*policyRecord, error) {
+	status, raw, err := send(ctx, org, http.MethodGet, policyRoute(org, name), "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out policyRecord
+	if status != http.StatusOK || len(raw) > maxResponseBytes || json.Unmarshal(raw, &out) != nil || out.SysMtd.Etag == "" || out.SysMtd.WriteVersion == "" {
+		return nil, errors.New("unexpected answer")
+	}
+	return &out, nil
+}
+
+var (
+	errPolicyChanged = errors.New("the write was refused because the policy changed after it was read")
+	// errPolicyRefused marks a write that is known to have changed nothing.
+	errPolicyRefused = errors.New("the policy write was refused and nothing was written")
+)
+
+// writePolicy sends one guarded write (with expected_version). The gateway sends it on once, and for a guarded write
+// it answers WRITE_OUTCOME_UNKNOWN whenever the record may have changed although the write was not confirmed. An
+// ordinary Hive write answers such a case like a refusal, so it cannot be used to say that nothing was written.
+func writePolicy(ctx context.Context, org *lc.Organization, name string, policy map[string]interface{}, current *policyRecord) error {
+	data, err := json.Marshal(policy)
+	if err != nil {
+		return fmt.Errorf("%w: cannot encode the policy", errPolicyRefused)
+	}
+	form := url.Values{"data": {string(data)}, "etag": {current.SysMtd.Etag}, "expected_version": {current.SysMtd.WriteVersion}}
+	status, raw, err := send(ctx, org, http.MethodPost, policyRoute(org, name), "application/x-www-form-urlencoded", []byte(form.Encode()))
+	if err != nil || status == http.StatusOK {
+		return err
+	}
+	var e struct {
+		Error      string `json:"error"`
+		ErrorCode  string `json:"error_code"`
+		HTTPStatus int    `json:"http_status"`
+	}
+	_ = json.Unmarshal(raw, &e)
+	refused := refusal(status, raw)
+	hiveError, coded := strings.CutPrefix(e.Error, "lc_error_code:")
+	switch {
+	case e.ErrorCode == "WRITE_VERSION_MISMATCH" || hive.IsEtagMismatch(errors.New(e.Error)):
+		return errPolicyChanged
+	case e.HTTPStatus == status && refused.Code != "":
+		// The gateway checks a policy before it writes it, and repeats the status in those refusals.
+		return fmt.Errorf("%w: %w", errPolicyRefused, refused)
+	case coded && !strings.HasPrefix(hiveError, "WRITE_OUTCOME_UNKNOWN"):
+		// Hive's own coded refusals come before its write. Any other text can be a proxy's, and is not relayed.
+		return fmt.Errorf("%w: HTTP %d: %.300s", errPolicyRefused, status, hiveError)
+	case e.ErrorCode == "WRITE_VERSION_UNSUPPORTED" || status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		status == http.StatusTooManyRequests:
+		return fmt.Errorf("%w: %w", errPolicyRefused, refused)
+	}
+	return fmt.Errorf("the policy write failed: HTTP %d", status)
+}
+
 // failRollback reports a failed policy write. It names the release that was chosen: `back` counts from the release
 // live at the time of the call, so after a write that did land it would select another one.
 func failRollback(err error, release string) (*mcp.CallToolResult, error) {
 	again := fmt.Sprintf("to try again use `to` = %s, not `back`", release)
-	if hive.IsEtagMismatch(err) {
-		return fail(errors.New("the write was refused because the policy changed after it was read: read workflow_current_release to see what is selected now, and if this rollback is still wanted, " + again))
+	switch {
+	case errors.Is(err, errPolicyChanged):
+		return fail(fmt.Errorf("%w: read workflow_current_release to see what is selected now, and if this rollback is still wanted, %s", err, again))
+	case errors.Is(err, errPolicyRefused):
+		return fail(fmt.Errorf("%w; once that is resolved, %s", err, again))
 	}
-	var rest lc.RESTError
-	if errors.As(err, &rest) && rest.StatusCode() >= 400 {
-		// The gateway checks a policy before it writes it, and refuses it with the contract's codes.
-		_, body, _ := strings.Cut(rest.Error(), "{")
-		if gw := refusal(rest.StatusCode(), []byte("{"+body)); gw.Code != "" {
-			err = gw
-		}
-		if rest.StatusCode() < 500 && rest.StatusCode() != http.StatusRequestTimeout {
-			return fail(fmt.Errorf("the policy write was refused and nothing was written: %w; once that is resolved, %s", err, again))
-		}
-	}
-	return failWrite(fmt.Errorf("the policy write failed: %w", err), "read workflow_status and workflow_current_release to see which release is selected, and "+again)
+	return failWrite(err, "read workflow_status and workflow_current_release to see which release is selected, and "+again)
 }
 
 // releaseHistory reads every retained release of a policy, newest first.

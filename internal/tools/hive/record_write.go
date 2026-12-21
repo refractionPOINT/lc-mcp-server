@@ -339,16 +339,3 @@ func WriteRecordExact(org *lc.Organization, hiveName, key string, data lc.Dict, 
 func IsEtagMismatch(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "ETAG_MISMATCH")
 }
-
-// StoredDataIs reports whether the record now holds exactly data. A conditional write the SDK resent after its
-// answer was lost fails ETAG_MISMATCH against its own first attempt; reading the record back tells that apart
-// from a write made by someone else.
-func StoredDataIs(org *lc.Organization, hiveName, key string, data lc.Dict) bool {
-	current, err := NewClient(org).Get(lc.HiveArgs{HiveName: hiveName, PartitionKey: org.GetOID(), Key: key})
-	if err != nil {
-		return false
-	}
-	want, err1 := json.Marshal(data)
-	got, err2 := json.Marshal(current.Data)
-	return err1 == nil && err2 == nil && bytes.Equal(want, got)
-}
