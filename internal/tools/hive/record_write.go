@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
@@ -335,14 +334,8 @@ func WriteRecordExact(org *lc.Organization, hiveName, key string, data lc.Dict, 
 }
 
 // IsEtagMismatch reports whether a write was refused because the record changed since it was read (or exists,
-// for a create-only write).
+// for a create-only write). Other refusals are HTTP 409 too, such as a workflow policy whose package is not
+// ready, so only the hive's own code counts.
 func IsEtagMismatch(err error) bool {
-	if err == nil {
-		return false
-	}
-	var rest lc.RESTError
-	if errors.As(err, &rest) && rest.StatusCode() == http.StatusConflict {
-		return true
-	}
-	return strings.Contains(err.Error(), "ETAG_MISMATCH")
+	return err != nil && strings.Contains(err.Error(), "ETAG_MISMATCH")
 }

@@ -54,12 +54,15 @@ type gateway struct {
 	denied map[string]bool
 	// afterGet runs (under the lock) once a hive record has been read, to change it before the caller writes.
 	afterGet func(key string)
+	// answerWrite, when set, may answer a data write itself: applied says whether the record still changes.
+	answerWrite func(hiveWrite) (status int, body any, applied bool)
 }
 
 type hiveWrite struct {
 	hive, key string
 	data      map[string]any
 	etag      string
+	version   string
 	usrMtd    map[string]any
 }
 
@@ -146,14 +149,28 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		wr := hiveWrite{hive: parts[0], key: name, etag: form.Get("etag")}
 		if gz := form.Get("gzdata"); gz != "" {
 			wr.data = decodeGz(gz)
+		} else {
+			_ = json.Unmarshal([]byte(form.Get("data")), &wr.data)
 		}
+		wr.version = form.Get("expected_version")
 		if um := form.Get("usr_mtd"); um != "" {
 			_ = json.Unmarshal([]byte(um), &wr.usrMtd)
 		}
 		g.writes = append(g.writes, wr)
 		if exists && wr.etag != "" && rec["sys_mtd"].(map[string]any)["etag"] != wr.etag {
-			send(409, map[string]string{"error": "ETAG_MISMATCH"})
+			send(400, map[string]any{"error": "lc_error_code:ETAG_MISMATCH", "data": map[string]any{}, "retry": false})
 			return
+		}
+		if exists && wr.version != "" && rec["sys_mtd"].(map[string]any)["write_version"] != wr.version {
+			send(409, map[string]any{"error": "WRITE_VERSION_MISMATCH", "error_code": "WRITE_VERSION_MISMATCH", "retryable": false})
+			return
+		}
+		status, answer, applied := 200, any(map[string]any{}), true
+		if g.answerWrite != nil {
+			if status, answer, applied = g.answerWrite(wr); !applied {
+				send(status, answer)
+				return
+			}
 		}
 		usr := map[string]any{"enabled": true}
 		if wr.usrMtd != nil {
@@ -161,8 +178,8 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		} else if exists {
 			usr = rec["usr_mtd"].(map[string]any)
 		}
-		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": "etag-" + strconv.Itoa(len(g.writes))}}
-		send(200, map[string]any{})
+		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": "etag-" + strconv.Itoa(len(g.writes)), "write_version": "v-" + strconv.Itoa(len(g.writes))}}
+		send(status, answer)
 	default:
 		send(404, map[string]string{"error": "unexpected hive call " + r.Method + " " + path})
 	}
@@ -182,7 +199,7 @@ func decodeGz(s string) map[string]any {
 func (g *gateway) seed(hive, key string, data map[string]any, etag string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.records[hive+"/"+key] = map[string]any{"data": data, "usr_mtd": map[string]any{"enabled": true}, "sys_mtd": map[string]any{"etag": etag}}
+	g.records[hive+"/"+key] = map[string]any{"data": data, "usr_mtd": map[string]any{"enabled": true}, "sys_mtd": map[string]any{"etag": etag, "write_version": "v-" + etag}}
 }
 
 func (g *gateway) snapshot() ([]string, []map[string]any, []hiveWrite) {

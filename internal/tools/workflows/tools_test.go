@@ -422,6 +422,7 @@ func TestRollbackWritesTheReleaseWithTodaysLiveControls(t *testing.T) {
 	assert.Equal(t, map[string]any{"workflow": "score", "limit": float64(100), "cursor": "next"}, bodies[1])
 	require.Len(t, writes, 1)
 	assert.Equal(t, "p1", writes[0].etag, "the write is conditional on the record just read")
+	assert.Equal(t, "v-p1", writes[0].version, "the gateway says when the outcome of a guarded write is unknown")
 	assert.Equal(t, map[string]any{
 		"version": float64(3), "package_sha256": olderSHA, "profile_sha256": olderSHA, "profile": "default", "allow_manual": true,
 		// Live controls are today's: the old pause does not come back, the old limit does not either.
@@ -472,6 +473,7 @@ func TestRollbackRefusals(t *testing.T) {
 		}
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError, "the history is of a policy that is no longer the one read")
+		assert.Contains(t, text(res), "the policy changed after it was read")
 		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"])
 	})
 	t.Run("concurrent change", func(t *testing.T) {
@@ -483,6 +485,7 @@ func TestRollbackRefusals(t *testing.T) {
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError, "a write over a changed record is refused")
 		assert.Contains(t, text(res), "the policy changed after it was read")
+		assert.Contains(t, text(res), "use `to` = "+oldSHA+", not `back`")
 		assert.NotContains(t, text(res), "outcome is unknown")
 		calls, _, writes := g.snapshot()
 		require.Len(t, writes, 1)
@@ -496,6 +499,7 @@ func TestRollbackRefusals(t *testing.T) {
 		g.seed(policyHive, "score", livePolicy, "p1")
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError)
+		assert.Contains(t, text(res), "answered for another workflow")
 		_, _, writes := g.snapshot()
 		assert.Empty(t, writes)
 	})
@@ -504,7 +508,59 @@ func TestRollbackRefusals(t *testing.T) {
 		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
 		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
 		require.True(t, res.IsError)
+		assert.Contains(t, text(res), "cannot read the live policy")
 		_, _, writes := g.snapshot()
 		assert.Empty(t, writes)
 	})
+}
+
+// The answers of a write that was refused or whose fate is not known, in the service's own bodies.
+func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
+	const refused, unknown = "refused and nothing was written: HTTP ", "the policy write failed: HTTP "
+	contract := func(status int, code, reason string) map[string]any {
+		return map[string]any{"error_code": code, "reason_code": reason, "field": "package_sha256", "retryable": reason == "PACKAGE_PENDING", "http_status": status, "error": reason}
+	}
+	for name, c := range map[string]struct {
+		status  int
+		answer  map[string]any
+		applied bool
+		want    string
+	}{
+		"package pending":     {409, contract(409, "conflict", "PACKAGE_PENDING"), false, refused + "409: conflict PACKAGE_PENDING (field package_sha256), can be tried again later"},
+		"failed tests":        {422, contract(422, "unprocessable", "TEST_FAILED"), false, refused + "422: unprocessable TEST_FAILED (field package_sha256)"},
+		"cannot check now":    {503, contract(503, "unavailable", "SITE_UNAVAILABLE"), false, refused + "503: unavailable SITE_UNAVAILABLE"},
+		"not allowed":         {403, map[string]any{"error": "forbidden"}, false, refused + "403: forbidden"},
+		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long", "retry": false}, false, refused + "400: INVALID - queue is too long"},
+		"outcome unknown":     {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
+		// Nothing says that this one was not written, and its text is not shown.
+		"other refusal": {400, map[string]any{"error": "dial tcp 10.0.0.1:6379: connection refused", "retry": true}, true, unknown + "400"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateway(t)
+			g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+			g.seed(policyHive, "score", livePolicy, "p1")
+			g.answerWrite = func(hiveWrite) (int, any, bool) { return c.status, c.answer, c.applied }
+			res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+			require.True(t, res.IsError)
+			assert.Contains(t, text(res), c.want)
+			assert.Contains(t, text(res), "use `to` = "+oldSHA+", not `back`")
+			assert.NotContains(t, text(res), "the policy changed")
+			assert.NotContains(t, text(res), "10.0.0.1")
+			assert.Equal(t, c.applied, strings.Contains(text(res), "outcome is unknown"), text(res))
+			_, _, writes := g.snapshot()
+			assert.Len(t, writes, 1, "a policy write is never sent again")
+		})
+	}
+}
+
+// An edit that restores the same content keeps the etag; only the write version shows it.
+func TestRollbackRefusesAChangedWriteVersion(t *testing.T) {
+	g := newGateway(t)
+	g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+	g.seed(policyHive, "score", livePolicy, "p1")
+	g.afterGet = func(key string) { g.records[key]["sys_mtd"] = map[string]any{"etag": "p1", "write_version": "v-other"} }
+	res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+	require.True(t, res.IsError)
+	assert.Contains(t, text(res), "the policy changed after it was read")
+	assert.NotContains(t, text(res), "outcome is unknown")
 }

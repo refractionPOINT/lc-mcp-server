@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
@@ -92,52 +93,66 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot get organization: %w", err)
 	}
-	target := strings.TrimRight(auth.APIRoot(), "/") + "/v1/workflows/" + url.PathEscape(org.GetOID()) + "/" + c.suffix
+	status, raw, err := send(ctx, org, c.method, "workflows/"+url.PathEscape(org.GetOID())+"/"+c.suffix, "application/json", encoded)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status > 299 {
+		return nil, refusal(status, raw)
+	}
+	return decodeObject(ctx, raw)
+}
+
+func decodeObject(ctx context.Context, raw []byte) (map[string]interface{}, error) {
+	if len(raw) > maxResponseBytes {
+		return nil, largebody.TooLargeError{Limit: maxResponseBytes}
+	}
+	var out map[string]interface{}
+	if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
+		return nil, err
+	} else if err != nil || out == nil {
+		return nil, fmt.Errorf("the workflows API did not answer with a JSON object")
+	}
+	return out, nil
+}
+
+// send makes one request to a route under /v1/ and returns the answer, which is at most one byte over the limit.
+// Only an explicit 401 is sent again, once.
+func send(ctx context.Context, org *lc.Organization, method, route, contentType string, encoded []byte) (int, []byte, error) {
+	target := strings.TrimRight(auth.APIRoot(), "/") + "/v1/" + route
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	if org.GetCurrentJWT() == "" {
 		org.RefreshJWT(0)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		r, err := http.NewRequestWithContext(ctx, c.method, target, bytes.NewReader(encoded))
+		r, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(encoded))
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		r.Header.Set("Authorization", "Bearer "+org.GetCurrentJWT())
 		r.Header.Set("User-Agent", "lc-mcp-server")
-		if c.method == http.MethodPost {
-			r.Header.Set("Content-Type", "application/json")
+		if method == http.MethodPost {
+			r.Header.Set("Content-Type", contentType)
 		}
 		response, err := httpClient.Do(r)
 		if err != nil {
 			// The request may or may not have reached the workflows service: never re-send it from here.
-			return nil, fmt.Errorf("the request to the workflows API failed; its outcome is unknown: %w", err)
+			return 0, nil, fmt.Errorf("the request to the workflows API failed; its outcome is unknown: %w", err)
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 		response.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("could not read the workflows API's answer; its outcome is unknown: %w", readErr)
+			return 0, nil, fmt.Errorf("could not read the workflows API's answer; its outcome is unknown: %w", readErr)
 		}
 		// The gateway authenticates before it sends anything to the workflows service, so a 401 is the only
 		// answer that is safe to repeat, once, after a token refresh.
 		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && org.RefreshJWT(0) != "" {
 			continue
 		}
-		if response.StatusCode < 200 || response.StatusCode > 299 {
-			return nil, refusal(response.StatusCode, raw)
-		}
-		if len(raw) > maxResponseBytes {
-			return nil, largebody.TooLargeError{Limit: maxResponseBytes}
-		}
-		var out map[string]interface{}
-		if err := largebody.Unmarshal(ctx, raw, &out); errors.Is(err, largebody.ErrBusy) {
-			return nil, err
-		} else if err != nil || out == nil {
-			return nil, fmt.Errorf("the workflows API did not answer with a JSON object")
-		}
-		return out, nil
+		return response.StatusCode, raw, nil
 	}
-	return nil, fmt.Errorf("authentication refresh failed")
+	return 0, nil, fmt.Errorf("authentication refresh failed")
 }
 
 var (
