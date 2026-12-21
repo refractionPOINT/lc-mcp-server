@@ -153,11 +153,15 @@ func writePolicy(ctx context.Context, org *lc.Organization, name string, policy 
 	case e.ErrorCode == "WRITE_VERSION_MISMATCH" || hive.IsEtagMismatch(errors.New(e.Error)):
 		return errPolicyChanged
 	case e.HTTPStatus == status && refused.Code != "":
-		// The gateway checks a policy before it writes it, and repeats the status in those refusals.
+		// The gateway checks a policy before it writes it, and repeats the status in those refusals. Their text says
+		// which field is wrong and what is allowed, without a value of the record. An older gateway repeats a code.
+		if text := sentence(e.Error); text != "" && !strings.Contains(refused.Message, text) {
+			return fmt.Errorf("%w: %w: %s", errPolicyRefused, refused, text)
+		}
 		return fmt.Errorf("%w: %w", errPolicyRefused, refused)
 	case coded && !strings.HasPrefix(hiveError, "WRITE_OUTCOME_UNKNOWN"):
 		// Hive's own coded refusals come before its write. Any other text can be a proxy's, and is not relayed.
-		return fmt.Errorf("%w: HTTP %d: %.300s", errPolicyRefused, status, hiveError)
+		return fmt.Errorf("%w: HTTP %d: %s", errPolicyRefused, status, sentence(hiveError))
 	case e.ErrorCode == "WRITE_VERSION_UNSUPPORTED" || status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		status == http.StatusTooManyRequests:
 		return fmt.Errorf("%w: %w", errPolicyRefused, refused)

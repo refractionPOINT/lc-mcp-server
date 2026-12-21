@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
@@ -37,6 +38,8 @@ const (
 	maxRequestBytes = 1 << 20
 	// maxResponseBytes bounds an answer. A run's history and a simulation are bounded by the service far below it.
 	maxResponseBytes = largebody.ModestBytes
+	// workflowRoutes is where the workflows routes are, under /v1/.
+	workflowRoutes = "workflows/"
 )
 
 // requestTimeout is longer than the gateway's own budget for one workflows RPC (30 s plus 5 s of grace), so the
@@ -53,12 +56,15 @@ type call struct {
 }
 
 // gatewayError is a non-2xx answer of the gateway. The workflows routes answer refusals as the contract's Error
-// (error_code, reason_code, field, retryable, retry_after_ms), or as {"error": <code>} when the gateway itself refuses.
+// (error_code, reason_code, field, message, retryable, retry_after_ms), or as {"error": <code>} when the gateway itself refuses.
 type gatewayError struct {
 	Status  int
 	Message string
 	// Code is the contract's error_code, empty when the answer is not a contract Error.
 	Code string
+	// Sentence says why the call was refused, which field or limit it is about and what is allowed. It never holds a
+	// value that was sent. Empty when the service gave none.
+	Sentence string
 }
 
 // unknownOutcome says whether the service may have taken the call although it was not confirmed.
@@ -67,6 +73,9 @@ func (e *gatewayError) unknownOutcome() bool {
 }
 
 func (e *gatewayError) Error() string {
+	if e.Sentence != "" {
+		return fmt.Sprintf("HTTP %d: %s: %s", e.Status, e.Message, e.Sentence)
+	}
 	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message)
 }
 
@@ -93,7 +102,7 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot get organization: %w", err)
 	}
-	status, raw, err := send(ctx, org, c.method, "workflows/"+url.PathEscape(org.GetOID())+"/"+c.suffix, "application/json", encoded)
+	status, raw, err := send(ctx, org, c.method, workflowRoutes+url.PathEscape(org.GetOID())+"/"+c.suffix, "application/json", encoded)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +144,10 @@ func send(ctx context.Context, org *lc.Organization, method, route, contentType 
 		if method == http.MethodPost {
 			r.Header.Set("Content-Type", contentType)
 		}
+		if strings.HasPrefix(route, workflowRoutes) {
+			// Without this the service sends only the reasons that older clients know, and no sentence.
+			r.Header.Set("Accept", "application/json; errors=detailed")
+		}
 		response, err := httpClient.Do(r)
 		if err != nil {
 			// The request may or may not have reached the workflows service: never re-send it from here.
@@ -162,13 +175,31 @@ var (
 	}
 	// gatewayCodes are the refusals the gateway answers itself, before it calls the service.
 	gatewayCodes = map[string]bool{"unauthorized": true, "forbidden": true, "not_found": true, "unavailable": true}
-	// reasonRe and fieldRe are the shapes of a reason_code and of a field path: names, never values or prose.
+	// reasonRe and fieldRe are the shapes of a reason_code and of a field path (queue.ttl_seconds, dr_rules[3]): names,
+	// never values or prose.
 	reasonRe = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
-	fieldRe  = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,128}$`)
+	fieldRe  = regexp.MustCompile(`^[A-Za-z0-9_./\[\]-]{1,256}$`)
+	// missingRe is the gateway's answer to a caller without a permission that the route needs.
+	missingRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
 )
 
+// maxSentence bounds the text of a refusal, in bytes.
+const maxSentence = 1024
+
+// sentence bounds the text of a refusal and keeps it on one line.
+func sentence(text string) string {
+	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}), " ")
+	if len(text) > maxSentence {
+		text = strings.ToValidUTF8(text[:maxSentence], "") + "..."
+	}
+	return text
+}
+
 // refusal builds the error of a non-2xx answer. A proxy's answer can repeat inputs or hold untrusted instructions, so
-// only the fixed codes, the reason, the field path and the retry advice are relayed to an agent.
+// only a contract Error is relayed to an agent: the fixed codes, the reason, the field path, the retry advice and the one
+// bounded sentence that the contract promises to hold no value.
 func refusal(status int, raw []byte) *gatewayError {
 	out := &gatewayError{Status: status, Message: "workflow request failed"}
 	var e struct {
@@ -176,6 +207,7 @@ func refusal(status int, raw []byte) *gatewayError {
 		ErrorCode    string      `json:"error_code"`
 		ReasonCode   string      `json:"reason_code"`
 		Field        string      `json:"field"`
+		Text         string      `json:"message"`
 		Retryable    bool        `json:"retryable"`
 		RetryAfterMS uint64      `json:"retry_after_ms"`
 	}
@@ -185,10 +217,12 @@ func refusal(status int, raw []byte) *gatewayError {
 	if !errorCodes[e.ErrorCode] {
 		if code, _ := e.Error.(string); gatewayCodes[code] {
 			out.Message = code
+		} else if missing := missingRe.FindStringSubmatch(code); missing != nil && status == http.StatusUnauthorized {
+			out.Message = "the caller needs the permission " + missing[1]
 		}
 		return out
 	}
-	out.Code, out.Message = e.ErrorCode, e.ErrorCode
+	out.Code, out.Message, out.Sentence = e.ErrorCode, e.ErrorCode, sentence(e.Text)
 	if reasonRe.MatchString(e.ReasonCode) {
 		out.Message += " " + e.ReasonCode
 	}

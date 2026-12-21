@@ -90,6 +90,10 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		key := r.Method + " " + rest
 		g.calls = append(g.calls, key)
 		var body map[string]any
+		if r.Header.Get("Accept") != "application/json; errors=detailed" {
+			send(400, map[string]string{"error": "the client did not ask for the reason of a refusal"})
+			return
+		}
 		if r.Method == http.MethodPost {
 			if r.Header.Get("Content-Type") != "application/json" {
 				send(415, map[string]string{"error": "uncompressed application/json required"})
