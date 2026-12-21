@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ import (
 // a decision or a cancel is sent exactly once. A lost answer to a start is recovered by calling it again with the
 // SAME idempotency_key, which the caller chose; this client never does that on its own.
 //
-// Request bodies carry workflow definitions, inputs and mocked outputs, which may hold sensitive values: nothing
+// Request bodies carry run inputs and signal values, which may hold sensitive values: nothing
 // here logs a request or an answer.
 
 // httpClient never follows a redirect: a redirect would carry the caller's token somewhere the gateway did not name.
@@ -50,12 +51,18 @@ type call struct {
 	body map[string]interface{}
 }
 
-// gatewayError is a non-2xx answer of the gateway. The workflows routes answer refusals as {"error": <code>}
-// with one of bad_request, forbidden, not_found, conflict or unavailable (or a gateway message for a refused
-// envelope, a timeout or an unreachable service).
+// gatewayError is a non-2xx answer of the gateway. The workflows routes answer refusals as the contract's Error
+// (error_code, reason_code, field, retryable, retry_after_ms), or as {"error": <code>} when the gateway itself refuses.
 type gatewayError struct {
 	Status  int
 	Message string
+	// Code is the contract's error_code, empty when the answer is not a contract Error.
+	Code string
+}
+
+// unknownOutcome says whether the service may have taken the call although it was not confirmed.
+func (e *gatewayError) unknownOutcome() bool {
+	return e.Status >= 500 || e.Status == http.StatusRequestTimeout || e.Code == "outcome_unknown" || e.Code == "incomplete"
 }
 
 func (e *gatewayError) Error() string {
@@ -72,7 +79,7 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 		}
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
-		enc.SetEscapeHTML(false) // Keep story expressions like <<value>> within the request budget.
+		enc.SetEscapeHTML(false) // Send inputs as written, within the request budget.
 		if err := enc.Encode(body); err != nil {
 			return nil, fmt.Errorf("cannot encode the request as JSON")
 		}
@@ -117,7 +124,7 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 			continue
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
-			return nil, &gatewayError{Status: response.StatusCode, Message: errorMessage(raw)}
+			return nil, refusal(response.StatusCode, raw)
 		}
 		if len(raw) > maxResponseBytes {
 			return nil, largebody.TooLargeError{Limit: maxResponseBytes}
@@ -133,17 +140,50 @@ func do(ctx context.Context, c call) (map[string]interface{}, error) {
 	return nil, fmt.Errorf("authentication refresh failed")
 }
 
-// Proxy responses can repeat inputs or contain untrusted instructions.
-// Only relay the gateway's fixed workflow refusal codes to an agent.
-func errorMessage(raw []byte) string {
+var (
+	errorCodes = map[string]bool{
+		"invalid": true, "denied": true, "not_found": true, "conflict": true, "budget_exceeded": true, "unavailable": true,
+		"incomplete": true, "outcome_unknown": true, "unprocessable": true,
+	}
+	// gatewayCodes are the refusals the gateway answers itself, before it calls the service.
+	gatewayCodes = map[string]bool{"unauthorized": true, "forbidden": true, "not_found": true, "unavailable": true}
+	// reasonRe and fieldRe are the shapes of a reason_code and of a field path: names, never values or prose.
+	reasonRe = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
+	fieldRe  = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,128}$`)
+)
+
+// refusal builds the error of a non-2xx answer. A proxy's answer can repeat inputs or hold untrusted instructions, so
+// only the fixed codes, the reason, the field path and the retry advice are relayed to an agent.
+func refusal(status int, raw []byte) *gatewayError {
+	out := &gatewayError{Status: status, Message: "workflow request failed"}
 	var e struct {
-		Error string `json:"error"`
+		Error        interface{} `json:"error"`
+		ErrorCode    string      `json:"error_code"`
+		ReasonCode   string      `json:"reason_code"`
+		Field        string      `json:"field"`
+		Retryable    bool        `json:"retryable"`
+		RetryAfterMS uint64      `json:"retry_after_ms"`
 	}
-	if json.Unmarshal(raw, &e) == nil {
-		switch e.Error {
-		case "bad_request", "forbidden", "not_found", "conflict", "unavailable":
-			return e.Error
+	if json.Unmarshal(raw, &e) != nil {
+		return out
+	}
+	if !errorCodes[e.ErrorCode] {
+		if code, _ := e.Error.(string); gatewayCodes[code] {
+			out.Message = code
 		}
+		return out
 	}
-	return "workflow request failed"
+	out.Code, out.Message = e.ErrorCode, e.ErrorCode
+	if reasonRe.MatchString(e.ReasonCode) {
+		out.Message += " " + e.ReasonCode
+	}
+	if fieldRe.MatchString(e.Field) {
+		out.Message += " (field " + e.Field + ")"
+	}
+	if e.RetryAfterMS > 0 {
+		out.Message += fmt.Sprintf(", try again in %d ms", e.RetryAfterMS)
+	} else if e.Retryable {
+		out.Message += ", can be tried again later"
+	}
+	return out
 }

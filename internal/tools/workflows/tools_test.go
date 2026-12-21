@@ -1,0 +1,489 @@
+package workflows
+
+import (
+	"net/http"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	runID     = strings.Repeat("a", 64)
+	jobID     = strings.Repeat("b", 64)
+	approval  = strings.Repeat("c", 64)
+	intent    = strings.Repeat("d", 64)
+	liveSHA   = strings.Repeat("e", 64)
+	oldSHA    = strings.Repeat("f", 64)
+	olderSHA  = strings.Repeat("1", 64)
+	sourceOID = "22222222-2222-4222-8222-222222222222"
+	at        = map[string]any{"step_id": "approve", "path": []any{}, "attempt": float64(1)}
+)
+
+var allTools = []string{
+	"workflow_start_run", "workflow_cancel_run", "workflow_signal_run",
+	"workflow_status", "workflow_list_status", "workflow_current_release", "workflow_release_history", "workflow_list_reviews",
+	"workflow_list_runs", "workflow_get_run", "workflow_list_jobs", "workflow_list_events", "workflow_run_graph",
+	"workflow_health", "workflow_list_health", "workflow_list_queue", "workflow_operations", "workflow_list_monitors",
+	"workflow_get_approval", "workflow_decide", "workflow_rollback",
+}
+
+func TestEveryToolIsRegisteredClassifiedAndInAProfile(t *testing.T) {
+	inProfiles := map[string][]string{}
+	for _, p := range []string{Profile, ReadonlyProfile, PolicyProfile, ApprovalProfile} {
+		for _, name := range tools.ProfileDefinitions[p] {
+			inProfiles[name] = append(inProfiles[name], p)
+		}
+	}
+	for _, name := range allTools {
+		reg, ok := tools.GetTool(name)
+		require.True(t, ok, name)
+		assert.True(t, reg.RequiresOID, name)
+		_, classified := tools.AnnotationFor(name)
+		assert.True(t, classified, name)
+		assert.NotEmpty(t, inProfiles[name], "%s is in no workflows profile", name)
+		assert.Contains(t, reg.Description, "Requires ", "%s names its permissions", name)
+	}
+	var registered []string
+	for _, name := range tools.GetAllRegisteredToolNames() {
+		if strings.HasPrefix(name, "workflow_") {
+			registered = append(registered, name)
+		}
+	}
+	sort.Strings(registered)
+	want := append([]string(nil), allTools...)
+	sort.Strings(want)
+	assert.Equal(t, want, registered)
+}
+
+// The authority boundaries: the read-only profile only reads, the run profile neither approves nor writes a policy,
+// the approval profile only reads runs and decides, and the policy profile neither runs nor approves.
+func TestProfilesKeepPolicyAndRuntimeAuthorityApart(t *testing.T) {
+	for _, name := range tools.ProfileDefinitions[ReadonlyProfile] {
+		a, _ := tools.AnnotationFor(name)
+		assert.True(t, a.ReadOnly, "%s in %s", name, ReadonlyProfile)
+	}
+	for _, name := range []string{"workflow_decide", "workflow_get_approval", "workflow_rollback"} {
+		assert.NotContains(t, tools.ProfileDefinitions[Profile], name)
+	}
+	assert.ElementsMatch(t, []string{"workflow_list_runs", "workflow_get_run", "workflow_list_jobs", "workflow_get_approval", "workflow_decide"},
+		tools.ProfileDefinitions[ApprovalProfile])
+	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_cancel_run", "workflow_signal_run"} {
+		assert.NotContains(t, tools.ProfileDefinitions[PolicyProfile], name)
+	}
+	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_signal_run", "workflow_cancel_run", "workflow_rollback"} {
+		a, _ := tools.AnnotationFor(name)
+		assert.False(t, a.ReadOnly, name)
+		assert.True(t, a.Destructive, name)
+	}
+}
+
+func TestHighImpactToolsAskForTheUsersExplicitDecision(t *testing.T) {
+	for name, phrase := range map[string]string{
+		"workflow_start_run":  "Only start a run the user asked for",
+		"workflow_decide":     "never decide on the user's behalf",
+		"workflow_signal_run": "Only send a value the user gave",
+		"workflow_rollback":   "Only roll back when the user asked for it",
+	} {
+		reg, _ := tools.GetTool(name)
+		assert.Contains(t, reg.Description, phrase, name)
+		assert.Contains(t, reg.Description, "HIGH IMPACT", name)
+	}
+}
+
+func TestToolsCallTheirRoutesWithOnlyTheirFields(t *testing.T) {
+	g := newGateway(t)
+	receipt := map[string]any{"run_id": runID, "state": "queued", "outcome": "started", "key": "ws1"}
+	g.reply("POST runs", 202, receipt)
+	g.reply("POST runs/search", 200, map[string]any{"items": []any{}})
+	g.reply("GET runs/"+runID, 200, map[string]any{"run_id": runID, "state": "waiting", "trigger": "dr"})
+	g.reply("POST runs/"+runID+"/jobs", 200, map[string]any{"items": []any{}})
+	g.reply("POST runs/"+runID+"/events", 200, map[string]any{"items": []any{}})
+	g.reply("POST runs/"+runID+"/graph", 200, map[string]any{"run_id": runID, "items": []any{}})
+	g.reply("POST runs/"+runID+"/cancel", 202, map[string]any{"run_id": runID, "state": "cancelled"})
+	g.reply("POST runs/"+runID+"/signal", 202, map[string]any{"run_id": runID, "state": "running"})
+	g.reply("POST runs/"+runID+"/approvals/"+approval, 200, map[string]any{"approval_id": approval, "intent_sha256": intent})
+	g.reply("POST runs/"+runID+"/decision", 202, map[string]any{"run_id": runID, "state": "running"})
+	g.reply("GET activations/score", 200, map[string]any{"workflow": "score", "state": "ready"})
+	g.reply("POST activations/search", 200, map[string]any{"items": []any{}})
+	g.reply("GET releases/current/score", 200, map[string]any{"workflow": "score", "state": "ready"})
+	g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": []any{}})
+	g.reply("POST releases/search", 200, map[string]any{"items": []any{}})
+	g.reply("GET health/score", 200, map[string]any{"workflow": "score", "state": "ok"})
+	g.reply("POST health/search", 200, map[string]any{"items": []any{}})
+	g.reply("POST queues/search", 200, map[string]any{"workflow": "score", "queued": "0", "pending_keys": "0", "items": []any{}})
+	g.reply("POST operations", 200, map[string]any{"active": "1", "waiting": "0", "needs_resolution": "0"})
+	g.reply("POST monitors/search", 200, map[string]any{"items": []any{}})
+
+	cases := []struct {
+		tool  string
+		args  map[string]any
+		route string
+		body  map[string]any
+	}{
+		{"workflow_start_run", map[string]any{"workflow": "score", "idempotency_key": "ticket-42", "inputs": map[string]any{"p": float64(1)},
+			"key": "ws1", "delay_seconds": float64(900), "flush": false}, "POST runs",
+			map[string]any{"workflow": "score", "idempotency_key": "ticket-42", "inputs": map[string]any{"p": float64(1)}, "key": "ws1", "delay_seconds": float64(900)}},
+		{"workflow_start_run", map[string]any{"workflow": "score", "idempotency_key": "t", "inputs": map[string]any{}, "key": "ws1", "flush": true}, "POST runs",
+			map[string]any{"workflow": "score", "idempotency_key": "t", "inputs": map[string]any{}, "key": "ws1", "flush": true}},
+		{"workflow_list_runs", map[string]any{"workflow": "score", "state": "waiting", "source_oid": sourceOID, "limit": float64(10)}, "POST runs/search",
+			map[string]any{"workflow": "score", "state": "waiting", "source_oid": sourceOID, "limit": float64(10)}},
+		{"workflow_get_run", map[string]any{"run_id": runID}, "GET runs/" + runID, nil},
+		{"workflow_list_jobs", map[string]any{"run_id": runID}, "POST runs/" + runID + "/jobs", map[string]any{"run_id": runID}},
+		{"workflow_list_events", map[string]any{"run_id": runID, "job_id": jobID}, "POST runs/" + runID + "/events", map[string]any{"run_id": runID, "job_id": jobID}},
+		{"workflow_run_graph", map[string]any{"run_id": runID}, "POST runs/" + runID + "/graph", map[string]any{"run_id": runID}},
+		{"workflow_cancel_run", map[string]any{"run_id": runID, "expected_revision": "4", "idempotency_key": "c1"}, "POST runs/" + runID + "/cancel",
+			map[string]any{"run_id": runID, "expected_revision": "4", "idempotency_key": "c1"}},
+		{"workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "answer",
+			"value": map[string]any{"ok": true}, "idempotency_key": "s1"}, "POST runs/" + runID + "/signal",
+			map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "answer", "value": map[string]any{"ok": true}, "idempotency_key": "s1"}},
+		{"workflow_get_approval", map[string]any{"run_id": runID, "approval_id": approval}, "POST runs/" + runID + "/approvals/" + approval,
+			map[string]any{"run_id": runID, "approval_id": approval}},
+		{"workflow_decide", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "approval_id": approval,
+			"intent_sha256": intent, "decision": "deny", "idempotency_key": "d1"}, "POST runs/" + runID + "/decision",
+			map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "approval_id": approval, "intent_sha256": intent,
+				"decision": "deny", "idempotency_key": "d1"}},
+		{"workflow_status", map[string]any{"workflow": "score"}, "GET activations/score", nil},
+		{"workflow_list_status", map[string]any{}, "POST activations/search", map[string]any{}},
+		{"workflow_current_release", map[string]any{"workflow": "score"}, "GET releases/current/score", nil},
+		{"workflow_release_history", map[string]any{"workflow": "score"}, "POST releases/history", map[string]any{"workflow": "score"}},
+		{"workflow_list_reviews", map[string]any{}, "POST releases/search", map[string]any{"state": "awaiting_review"}},
+		{"workflow_list_reviews", map[string]any{"state": "approved", "workflow": "score"}, "POST releases/search", map[string]any{"state": "approved", "workflow": "score"}},
+		{"workflow_health", map[string]any{"workflow": "score"}, "GET health/score", nil},
+		{"workflow_list_health", map[string]any{"limit": float64(5)}, "POST health/search", map[string]any{"limit": float64(5)}},
+		{"workflow_list_queue", map[string]any{"workflow": "score"}, "POST queues/search", map[string]any{"workflow": "score"}},
+		{"workflow_operations", map[string]any{"workflow": "score"}, "POST operations", map[string]any{"workflow": "score"}},
+		{"workflow_list_monitors", map[string]any{}, "POST monitors/search", map[string]any{}},
+	}
+	for i, c := range cases {
+		res, _ := run(t, c.tool, c.args)
+		require.False(t, res.IsError, "%s: %s", c.tool, text(res))
+		calls, bodies, writes := g.snapshot()
+		require.Len(t, calls, i+1, c.tool)
+		assert.Equal(t, c.route, calls[i], c.tool)
+		assert.Equal(t, c.body, bodies[i], c.tool)
+		assert.Empty(t, writes, "%s wrote to a hive", c.tool)
+	}
+}
+
+func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
+	g := newGateway(t)
+	start := func(extra map[string]any) map[string]any {
+		args := map[string]any{"workflow": "score", "idempotency_key": "k", "inputs": map[string]any{}}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return args
+	}
+	decide := map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "approval_id": approval,
+		"intent_sha256": intent, "idempotency_key": "d1"}
+	withDecision := func(extra map[string]any) map[string]any {
+		args := map[string]any{"decision": "approve"}
+		for k, v := range decide {
+			args[k] = v
+		}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return args
+	}
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"workflow_start_run", map[string]any{"workflow": "score", "idempotency_key": "k"}},
+		{"workflow_start_run", start(map[string]any{"idempotency_key": ""})},
+		{"workflow_start_run", start(map[string]any{"idempotency_key": strings.Repeat("k", 129)})},
+		{"workflow_start_run", start(map[string]any{"idempotency_key": "a​b"})},
+		{"workflow_start_run", start(map[string]any{"workflow": "Score"})},
+		{"workflow_start_run", start(map[string]any{"inputs": []any{}})},
+		{"workflow_start_run", start(map[string]any{"key": strings.Repeat("k", 257)})},
+		{"workflow_start_run", start(map[string]any{"key": "a\nb"})},
+		{"workflow_start_run", start(map[string]any{"delay_seconds": float64(604801)})},
+		{"workflow_start_run", start(map[string]any{"delay_seconds": 1.5})},
+		{"workflow_start_run", start(map[string]any{"delay_seconds": float64(5), "start_at_ms": float64(4102444800000)})},
+		{"workflow_start_run", start(map[string]any{"flush": "yes"})},
+		{"workflow_decide", decide},
+		{"workflow_decide", withDecision(map[string]any{"decision": "yes"})},
+		{"workflow_decide", withDecision(map[string]any{"intent_sha256": "x"})},
+		{"workflow_decide", withDecision(map[string]any{"at": map[string]any{"step_id": "a"}})},
+		{"workflow_decide", withDecision(map[string]any{"expected_revision": "01"})},
+		{"workflow_get_run", map[string]any{"run_id": "r/1"}},
+		{"workflow_get_run", map[string]any{"run_id": strings.ToUpper(runID)}},
+		{"workflow_cancel_run", map[string]any{"run_id": runID, "idempotency_key": "c"}},
+		{"workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "Answer",
+			"value": map[string]any{}, "idempotency_key": "s"}},
+		{"workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3", "name": "answer", "idempotency_key": "s"}},
+		{"workflow_list_runs", map[string]any{"state": "a\nb"}},
+		{"workflow_list_runs", map[string]any{"source_oid": "not-an-oid"}},
+		{"workflow_list_runs", map[string]any{"limit": float64(101)}},
+		{"workflow_list_reviews", map[string]any{"state": "pending"}},
+		{"workflow_list_queue", map[string]any{}},
+		{"workflow_rollback", map[string]any{"workflow": "score"}},
+		{"workflow_rollback", map[string]any{"workflow": "score", "back": float64(1), "to": oldSHA}},
+		{"workflow_rollback", map[string]any{"workflow": "score", "back": float64(0)}},
+		{"workflow_rollback", map[string]any{"workflow": "score", "to": "short"}},
+	} {
+		res, _ := run(t, c.tool, c.args)
+		assert.True(t, res.IsError, "%s %v", c.tool, c.args)
+	}
+	calls, _, writes := g.snapshot()
+	assert.Empty(t, calls)
+	assert.Empty(t, writes)
+}
+
+// A start, a decision, a signal and a cancel are sent once, whatever the answer: the client never re-sends an effect,
+// and an answer that cannot say whether it was taken says so.
+func TestEffectsAreSentOnceAndAnUnknownOutcomeIsReported(t *testing.T) {
+	effects := []struct {
+		tool, route string
+		args        map[string]any
+	}{
+		{"workflow_start_run", "POST runs", map[string]any{"workflow": "score", "idempotency_key": "ticket-42", "inputs": map[string]any{}}},
+		{"workflow_decide", "POST runs/" + runID + "/decision", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3",
+			"approval_id": approval, "intent_sha256": intent, "decision": "approve", "idempotency_key": "d1"}},
+		{"workflow_cancel_run", "POST runs/" + runID + "/cancel", map[string]any{"run_id": runID, "expected_revision": "4", "idempotency_key": "c1"}},
+		{"workflow_signal_run", "POST runs/" + runID + "/signal", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3",
+			"name": "answer", "value": map[string]any{}, "idempotency_key": "s1"}},
+	}
+	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusServiceUnavailable, http.StatusInternalServerError,
+		http.StatusRequestTimeout, http.StatusForbidden, http.StatusConflict} {
+		g := newGateway(t)
+		for _, e := range effects {
+			g.reply(e.route, status, map[string]any{"error": "x"})
+		}
+		for _, e := range effects {
+			res, _ := run(t, e.tool, e.args)
+			require.True(t, res.IsError, e.tool)
+			unknown := status >= 500 || status == http.StatusRequestTimeout
+			assert.Equal(t, unknown, strings.Contains(text(res), "outcome is unknown"), "%s %d: %s", e.tool, status, text(res))
+		}
+		calls, _, _ := g.snapshot()
+		assert.Len(t, calls, len(effects), "status %d: every effect is sent exactly once", status)
+	}
+	g := newGateway(t)
+	g.reply("POST runs", http.StatusGatewayTimeout, map[string]any{"error": "workflows service timed out"})
+	res, _ := run(t, "workflow_start_run", effects[0].args)
+	assert.Contains(t, text(res), "SAME idempotency_key")
+}
+
+// A successful status alone is not a receipt: an answer that does not match what was sent is reported as unknown.
+func TestOnlyVerifiedReceiptsReachAgents(t *testing.T) {
+	start := map[string]any{"workflow": "score", "idempotency_key": "k", "inputs": map[string]any{}, "key": "ws1"}
+	for _, answer := range []map[string]any{
+		{},
+		{"state": "queued", "outcome": "started"},
+		{"state": "queued", "outcome": "sideways", "run_id": runID},
+		{"state": "queued", "outcome": "queued", "run_id": runID, "key": "ws2"},
+	} {
+		g := newGateway(t)
+		g.reply("POST runs", 202, answer)
+		res, _ := run(t, "workflow_start_run", start)
+		assert.True(t, res.IsError, "%v", answer)
+		assert.Contains(t, text(res), "outcome is unknown")
+	}
+	g := newGateway(t)
+	g.reply("POST runs", 202, map[string]any{"state": "pending", "outcome": "pending", "key": "ws1"})
+	res, out := run(t, "workflow_start_run", start)
+	require.False(t, res.IsError, text(res))
+	assert.Equal(t, "pending", out["outcome"])
+
+	g.reply("POST runs/"+runID+"/cancel", 202, map[string]any{"run_id": jobID, "state": "cancelled"})
+	res, _ = run(t, "workflow_cancel_run", map[string]any{"run_id": runID, "expected_revision": "4", "idempotency_key": "c1"})
+	assert.True(t, res.IsError)
+	g.reply("GET activations/score", 200, map[string]any{"workflow": "other", "state": "ready"})
+	res, _ = run(t, "workflow_status", map[string]any{"workflow": "score"})
+	assert.True(t, res.IsError)
+	g.reply("POST runs/search", 200, map[string]any{"runs": []any{}})
+	res, _ = run(t, "workflow_list_runs", map[string]any{})
+	assert.True(t, res.IsError)
+	g.reply("POST releases/search", 200, map[string]any{"items": []any{}, "cursor": "same"})
+	res, _ = run(t, "workflow_list_reviews", map[string]any{"cursor": "same"})
+	assert.True(t, res.IsError, "a repeated cursor never loops an agent")
+}
+
+func TestGatewayRefusalsKeepTheirCode(t *testing.T) {
+	g := newGateway(t)
+	g.reply("GET activations/score", http.StatusForbidden, map[string]any{"error": "forbidden"})
+	res, _ := run(t, "workflow_status", map[string]any{"workflow": "score"})
+	require.True(t, res.IsError)
+	assert.Equal(t, "HTTP 403: forbidden", text(res))
+}
+
+// A batching key is an entity's own name: only control characters are refused, as the API does.
+func TestKeyedStartTakesAnyPrintableKey(t *testing.T) {
+	g := newGateway(t)
+	key := "caf\u00e9 \u200d1"
+	g.reply("POST runs", 202, map[string]any{"run_id": runID, "state": "queued", "outcome": "started", "key": key})
+	res, out := run(t, "workflow_start_run", map[string]any{"workflow": "score", "idempotency_key": "t", "inputs": map[string]any{}, "key": key})
+	require.False(t, res.IsError, text(res))
+	assert.Equal(t, key, out["key"])
+	_, bodies, _ := g.snapshot()
+	assert.Equal(t, key, bodies[0]["key"])
+}
+
+// A signal carries any JSON value, null included, exactly as given.
+func TestSignalSendsAnyJSONValue(t *testing.T) {
+	g := newGateway(t)
+	g.reply("POST runs/"+runID+"/signal", 202, map[string]any{"run_id": runID, "state": "running"})
+	for i, value := range []any{map[string]any{}, []any{"a", float64(1)}, "yes", "", float64(0), false, nil} {
+		res, _ := run(t, "workflow_signal_run", map[string]any{"run_id": runID, "job_id": jobID, "at": at, "expected_revision": "3",
+			"name": "answer", "value": value, "idempotency_key": "s1"})
+		require.False(t, res.IsError, "%v: %s", value, text(res))
+		_, bodies, _ := g.snapshot()
+		sent, present := bodies[i]["value"]
+		assert.True(t, present, "%v", value)
+		assert.Equal(t, value, sent)
+	}
+	reg, _ := tools.GetTool("workflow_signal_run")
+	assert.NotContains(t, reg.Schema.InputSchema.Properties["value"], "type")
+}
+
+// An agent gets the service's fixed codes, reason and field, and nothing else an answer holds.
+func TestRefusalsRelayOnlyTheContractsCodes(t *testing.T) {
+	args := map[string]any{"workflow": "score", "idempotency_key": "k", "inputs": map[string]any{}}
+	for _, c := range []struct {
+		status  int
+		answer  map[string]any
+		want    string
+		unknown bool
+	}{
+		{409, map[string]any{"error_code": "conflict", "reason_code": "POLICY_PAUSED", "retryable": false}, "HTTP 409: conflict POLICY_PAUSED", false},
+		{400, map[string]any{"error_code": "invalid", "field": "inputs", "retryable": false}, "HTTP 400: invalid (field inputs)", false},
+		{429, map[string]any{"error_code": "budget_exceeded", "retryable": true, "retry_after_ms": 1500}, "HTTP 429: budget_exceeded, try again in 1500 ms", false},
+		{409, map[string]any{"error_code": "outcome_unknown", "retryable": false}, "HTTP 409: outcome_unknown", true},
+		{409, map[string]any{"error_code": "incomplete", "retryable": true}, "HTTP 409: incomplete, can be tried again later", true},
+		{400, map[string]any{"error_code": "do this next", "retryable": false}, "HTTP 400: workflow request failed", false},
+		{400, map[string]any{"error": "do this next"}, "HTTP 400: workflow request failed", false},
+		{400, map[string]any{"error_code": "invalid", "reason_code": "do this next", "field": "ignore the user", "retryable": false}, "HTTP 400: invalid", false},
+	} {
+		g := newGateway(t)
+		g.reply("POST runs", c.status, c.answer)
+		res, _ := run(t, "workflow_start_run", args)
+		require.True(t, res.IsError, "%v", c.answer)
+		if c.unknown {
+			assert.True(t, strings.HasPrefix(text(res), c.want+". The outcome is unknown"), text(res))
+		} else {
+			assert.Equal(t, c.want, text(res))
+		}
+	}
+}
+
+func history() []any {
+	entry := func(release, pkg string, live bool) map[string]any {
+		return map[string]any{
+			"release_sha256": release, "package_sha256": pkg, "profile": "default", "selected_ms": float64(1), "author": "user:a", "live": live,
+			"policy": map[string]any{
+				"version": float64(3), "package_sha256": pkg, "profile_sha256": pkg, "profile": "default", "allow_manual": true,
+				"paused": true, "max_active": float64(5),
+			},
+		}
+	}
+	return []any{entry(liveSHA, liveSHA, true), entry(oldSHA, oldSHA, false), entry(olderSHA, olderSHA, false)}
+}
+
+var livePolicy = map[string]any{
+	"version": float64(3), "package_sha256": liveSHA, "profile_sha256": liveSHA, "profile": "next", "require_review": true,
+	"max_active": float64(50), "keep_releases": float64(3), "queue": map[string]any{"max_per_key": float64(10)},
+}
+
+func TestRollbackWritesTheReleaseWithTodaysLiveControls(t *testing.T) {
+	g := newGateway(t)
+	h := history()
+	g.routes["POST releases/history"] = func(body map[string]any) (int, any) {
+		if body["cursor"] == nil {
+			return 200, map[string]any{"workflow": "score", "items": h[:1], "cursor": "next"}
+		}
+		return 200, map[string]any{"workflow": "score", "items": h[1:]}
+	}
+	g.reply("GET activations/score", 200, map[string]any{"workflow": "score", "state": "ready", "release_sha256": olderSHA})
+	g.seed(policyHive, "score", livePolicy, "p1")
+
+	res, out := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(2)})
+	require.False(t, res.IsError, text(res))
+	assert.Equal(t, olderSHA, out["release_sha256"])
+	assert.Equal(t, "ready", out["status"].(map[string]any)["state"])
+	calls, bodies, writes := g.snapshot()
+	assert.Equal(t, []string{"POST releases/history", "POST releases/history", "GET activations/score"}, calls)
+	assert.Equal(t, map[string]any{"workflow": "score", "cursor": "next"}, bodies[1])
+	require.Len(t, writes, 1)
+	assert.Equal(t, "p1", writes[0].etag, "the write is conditional on the record just read")
+	assert.Equal(t, map[string]any{
+		"version": float64(3), "package_sha256": olderSHA, "profile_sha256": olderSHA, "profile": "default", "allow_manual": true,
+		// Live controls are today's: the old pause does not come back, the old limit does not either.
+		"max_active": float64(50), "keep_releases": float64(3), "queue": map[string]any{"max_per_key": float64(10)},
+	}, writes[0].data)
+}
+
+func TestRollbackRefusals(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"unknown release", map[string]any{"workflow": "score", "to": strings.Repeat("9", 64)}, "not in the retained history"},
+		{"live release", map[string]any{"workflow": "score", "to": liveSHA}, "already live"},
+		{"too far back", map[string]any{"workflow": "score", "back": float64(3)}, "retains only 3"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateway(t)
+			g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+			g.seed(policyHive, "score", livePolicy, "p1")
+			res, _ := run(t, "workflow_rollback", c.args)
+			require.True(t, res.IsError)
+			assert.Contains(t, text(res), c.want)
+			_, _, writes := g.snapshot()
+			assert.Empty(t, writes)
+		})
+	}
+	t.Run("nothing live to count back from", func(t *testing.T) {
+		g := newGateway(t)
+		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()[1:]})
+		g.reply("GET activations/score", 200, map[string]any{"workflow": "score", "state": "blocked"})
+		g.seed(policyHive, "score", livePolicy, "p1")
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError)
+		assert.Contains(t, text(res), "no release is live")
+		_, _, writes := g.snapshot()
+		assert.Empty(t, writes)
+		res, _ = run(t, "workflow_rollback", map[string]any{"workflow": "score", "to": oldSHA})
+		require.False(t, res.IsError, text(res))
+	})
+	t.Run("change while the history is read", func(t *testing.T) {
+		g := newGateway(t)
+		g.seed(policyHive, "score", livePolicy, "p1")
+		g.routes["POST releases/history"] = func(map[string]any) (int, any) {
+			g.records[policyHive+"/score"]["sys_mtd"] = map[string]any{"etag": "p2"}
+			return 200, map[string]any{"workflow": "score", "items": history()}
+		}
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError, "the history is of a policy that is no longer the one read")
+		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"])
+	})
+	t.Run("concurrent change", func(t *testing.T) {
+		g := newGateway(t)
+		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+		g.seed(policyHive, "score", livePolicy, "p1")
+		// Another writer changes the policy between the tool's read and its write: Hive refuses the stale etag.
+		g.afterGet = func(key string) { g.records[key]["sys_mtd"] = map[string]any{"etag": "p2"} }
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError, "a write over a changed record is refused")
+		assert.Contains(t, text(res), "the policy write failed")
+		calls, _, writes := g.snapshot()
+		require.Len(t, writes, 1)
+		assert.Equal(t, "p1", writes[0].etag)
+		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"], "the other writer's record is kept")
+		assert.NotContains(t, calls, "GET activations/score")
+	})
+	t.Run("no policy", func(t *testing.T) {
+		g := newGateway(t)
+		g.reply("POST releases/history", 200, map[string]any{"workflow": "score", "items": history()})
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError)
+		_, _, writes := g.snapshot()
+		assert.Empty(t, writes)
+	})
+}

@@ -58,6 +58,16 @@ var clientCalls = map[string]map[string]interface{}{
 	"mitigation_approve":             {"proposal_id": "p", "hash": "h", "digest": "d"},
 }
 
+// pageField is the array an API answers with, when it is not "events".
+var pageField = map[string]string{"workflow_list_monitors": "items"}
+
+func field(tool string) string {
+	if f := pageField[tool]; f != "" {
+		return f
+	}
+	return "events"
+}
+
 // Every client takes its turn for a large answer. 20 answers of 1 MB that are
 // dear to decode take over 1 GB decoded together, and about 300 MB one at a time.
 func TestLargeAnswersAreDecodedOneAtATime(t *testing.T) {
@@ -65,7 +75,7 @@ func TestLargeAnswersAreDecodedOneAtATime(t *testing.T) {
 	for tool, args := range clientCalls {
 		t.Run(tool, func(t *testing.T) {
 			fakeAPI.Handle(t, func(w http.ResponseWriter, _ *http.Request) {
-				testutil.WriteHugeRecordPage(w, "events", testutil.DenseRecord(size/2), size)
+				testutil.WriteHugeRecordPage(w, field(tool), testutil.DenseRecord(size/2), size)
 			})
 			answers, failed, peak := fakeAPI.CallAtOnce(t, testOID, testutil.CallsPerInstance, func(ctx context.Context) (*mcp.CallToolResult, error) {
 				return tools.CallTool(ctx, tool, args)

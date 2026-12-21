@@ -43,7 +43,7 @@ func TestWorkflowsGateOffRegistersNoTool(t *testing.T) {
 	requireWorkflowsGateOff(t)
 
 	held := tools.HeldToolNames()
-	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_policy_set", "workflow_set", "workflow_simulate"} {
+	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_rollback", "workflow_status", "workflow_list_queue"} {
 		assert.Contains(t, held, name)
 		_, ok := tools.GetTool(name)
 		assert.False(t, ok, "%s is in the registry with the gate off", name)
@@ -102,7 +102,7 @@ func TestWorkflowsGateOffRefusesCalls(t *testing.T) {
 	t.Cleanup(srv.sdkCache.Close)
 	srv.profile = ""
 	fakeAPI.Handle(t, nil) // clears the request log
-	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_policy_set", "workflow_get_run"} {
+	for _, name := range []string{"workflow_start_run", "workflow_decide", "workflow_rollback", "workflow_get_run"} {
 		w := postGateJSONRPC(t, srv, "/mcp", "tools/call", map[string]interface{}{"name": name, "arguments": map[string]interface{}{}}, creds)
 		var resp struct {
 			Error struct {

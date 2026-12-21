@@ -380,48 +380,28 @@ var toolAnnotations = map[string]Annotation{
 	"get_network_connections": read().Open(), // sensor.SimpleRequest(netstat) tasks the live endpoint for introspection only; no endpoint state change
 	"get_os_version":          read().Open(), // sensor.SimpleRequest(os_version) tasks the live endpoint for introspection only; no endpoint state change
 	"get_processes":           read().Open(), // sensor.SimpleRequest(os_processes) tasks the live endpoint for introspection only; no endpoint state change
-	// Workflows (WORKFLOWS_ENABLED). The pure routes the gateway gates with workflow.set are writes.
-	"workflow_catalog":           write().Idem(),          // GET catalog: the language description; pure, gated by workflow.set
-	"workflow_validate":          write().Idem(),          // POST validate: pure, gated by workflow.set
-	"workflow_simulate":          write().Idem(),          // POST simulate: mocked dry run, nothing runs or is stored; gated by workflow.set
-	"workflow_import_story":      write().Idem(),          // POST import: returns a draft source only; nothing stored or published; gated by workflow.set
-	"workflow_start_run":         destroy().Open().Idem(), // POST runs: runs real actions (HTTP, extensions, sensor isolation); the caller's idempotency_key returns the same run
-	"workflow_list_runs":         read(),                  // POST runs/search: a read (workflow.run.get)
-	"workflow_get_run":           read(),                  // GET runs/{id}
-	"workflow_decide":            destroy().Open(),        // POST runs/{id}/decision: approving releases real actions; approval ids are single use
-	"workflow_cancel_run":        destroy(),               // POST runs/{id}/cancel: terminal
-	"workflow_replay_run":        write().Idem(),          // POST runs/{id}/replay: offline re-simulation of the run's exact definition; nothing runs or is stored; gated by workflow.set
-	"workflow_recover_run":       destroy().Open(),        // POST runs/{id}/recover: resumes a failed run past a failed read/transform step; real actions follow; expected_seq makes a repeat a conflict
-	"workflow_signal_run":        destroy().Open(),        // POST runs/{id}/signal: the data becomes a waiting signal step's output and the run goes on to real actions
-	"workflow_impact":            write(),                 // POST impact: batch mocked simulation, nothing runs or is stored; gated by workflow.set and spends the run quota, so not repeated
-	"workflow_operations":        read(),                  // POST operations: run counts by workflow and state (workflow.run.get)
-	"workflow_list_reviews":      read(),                  // POST reviews/search: a revision's review events (workflow.get)
-	"workflow_add_review":        write(),                 // POST reviews: appends a review event; discussion only, never a policy
-	"workflow_decide_review":     write(),                 // POST reviews/decide: records a reviewer's decision; never writes a policy
-	"workflow_check_connection":  write().Open(),          // POST connections/check: fixed read-only provider check through a granted connection; spends the run quota
-	"workflow_list":              read(),                  // workflow hive listing
-	"workflow_get":               read(),                  // workflow hive record
-	"workflow_set":               destroy().Idem(),        // workflow hive write; replacing needs the etag; changes the digest so new runs stop until the policy is updated
-	"workflow_rollback":          destroy().Idem(),        // workflow hive write: restores a revision as the draft source; replacing needs the etag; never changes the policy
-	"workflow_delete":            destroy().Idem(),        // workflow hive delete
-	"workflow_policy_list":       read(),                  // workflow_policy hive listing
-	"workflow_policy_get":        read(),                  // workflow_policy hive record
-	"workflow_policy_set":        destroy().Idem(),        // workflow_policy hive write: grants authority; replacing needs the etag
-	"workflow_policy_delete":     destroy().Idem(),        // workflow_policy hive delete
-	"workflow_list_monitors":     read(),                  // POST monitors: alert codes per workflow (workflow.run.get)
-	"workflow_reconcile_run":     destroy(),               // POST runs/{id}/reconcile: appends an immutable reconciled_* event to an unknown write; expected_seq makes a repeat a conflict
-	"workflow_connection_list":   read(),                  // workflow_connection hive listing: secret references only
-	"workflow_connection_get":    read(),                  // workflow_connection hive record
-	"workflow_connection_set":    destroy().Idem(),        // workflow_connection hive write: changes the credential policies use; replacing needs the etag
-	"workflow_connection_delete": destroy().Idem(),        // workflow_connection hive delete: steps that use it fail closed
-	"workflow_table_list":        read(),                  // workflow_table hive listing: schemas only
-	"workflow_table_get":         read(),                  // workflow_table hive record
-	"workflow_table_set":         destroy().Idem(),        // workflow_table hive write: replacing a schema changes what rows are accepted; needs the etag
-	"workflow_table_delete":      destroy().Idem(),        // workflow_table hive delete
-	"workflow_library_list":      read(),                  // workflow_library hive listing
-	"workflow_library_get":       read(),                  // workflow_library hive record
-	"workflow_library_set":       destroy().Idem(),        // workflow_library hive write: tests gate starts under require_tests; replacing needs the etag
-	"workflow_library_delete":    destroy().Idem(),        // workflow_library hive delete
+	// Workflows (WORKFLOWS_ENABLED). Runs, approvals, status and rollback; authoring and publishing happen in the CLI.
+	"workflow_cancel_run":      destroy().Idem(),        // POST runs/{id}/cancel: terminal; expected_revision and the idempotency_key make a repeat return the same receipt
+	"workflow_current_release": read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_decide":          destroy().Open().Idem(), // POST runs/{id}/decision: approving releases a real effect; bound to intent_sha256 and the idempotency_key
+	"workflow_get_approval":    read(),                  // POST runs/{id}/approvals/{approval_id}: reads what a pending effect would do (workflow.approve)
+	"workflow_get_run":         read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_health":          read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_events":     read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_health":     read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_jobs":       read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_monitors":   read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_queue":      read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_reviews":    read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_runs":       read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_list_status":     read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_operations":      read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_release_history": read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_rollback":        destroy(),               // workflow_policy hive write (etag-conditional): selects an older retained release with today's live controls
+	"workflow_run_graph":       read(),                  // a gateway read of run, release, health or queue metadata; no step values
+	"workflow_signal_run":      destroy().Open().Idem(), // POST runs/{id}/signal: the value becomes a waiting step's result and the run goes on to real effects
+	"workflow_start_run":       destroy().Open().Idem(), // POST runs: runs real effects (cases, tickets, sensor tasking); the caller's idempotency_key returns the same receipt
+	"workflow_status":          read(),                  // a gateway read of run, release, health or queue metadata; no step values
 	// --- mailsec ---
 	"mailsec_act_on_campaign":         destroy().Idem().Open(), // POST campaigns/{id}/actions with confirm runs quarantine/trash/etc. on member mail at M365/Google; idempotent per member+attempt
 	"mailsec_act_on_message":          destroy().Idem().Open(), // POST messages/{id}/actions executes provider action (quarantine/trash/move_to_spam/banner/crawl_link); same attempt token is deduped
