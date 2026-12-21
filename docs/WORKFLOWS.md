@@ -154,7 +154,8 @@ permissions. Changing a flag or a table record is a CLI or infrastructure-as-cod
 2. `workflow_health` and `workflow_list_monitors`: is it keeping up, and is anything alerting?
 3. `workflow_list_runs` with a `state`, then `workflow_get_run`, `workflow_list_jobs` and `workflow_run_graph` for a
    run that needs attention. `workflow_list_jobs` with `state` (`failed`, `blocked`, `timed_out` or `needs_resolution`)
-   finds the step that failed in the whole run. When that job has a `child_run_id`, list the jobs of that run next. Follow
+   finds the step that failed in the whole run. If all four are empty, look in `subflow` (a step stays there while its
+   child run needs resolution) and `cancelled`. When that job has a `child_run_id`, list the jobs of that run next. Follow
    the `cursor` until there is none: a page can be empty and still have one.
 4. A run waiting for an answer: `workflow_signal_run`, or for an approval, `workflow_get_approval` then
    `workflow_decide` (approval profile).

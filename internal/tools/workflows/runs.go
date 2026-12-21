@@ -67,7 +67,8 @@ func init() {
 		"List a run's jobs (one per step occurrence): `job_id`, `at` ({step_id, path, attempt}), `state`, `reason`, `revision`, `due_ms`, "+
 			"timings and, while waiting on an approval, `approval_id` and `intent_sha256`; a held reservation shows in `held_reservation`. "+
 			"A signal or a decision needs the job's `job_id`, `at` and `revision` from here. To find the step that failed, filter by `state`: "+
-			"failed, blocked, timed_out and needs_resolution, one call each. A job whose step started a child run has its id in "+
+			"failed, blocked, timed_out and needs_resolution, one call each. If all four are empty, that doesn't mean nothing is wrong: "+
+			"look in subflow (a step stays there while its child run needs resolution) and cancelled. A job whose step started a child run has its id in "+
 			"`child_run_id`: list the jobs of that run next, and repeat until you reach the step that failed. Pages: the list is complete "+
 			"only when the answer has no `cursor`. A page can have few items or none and still have one, so call again with that `cursor` "+
 			"and the same `state` until there is none. Requires workflow.run.get.",
