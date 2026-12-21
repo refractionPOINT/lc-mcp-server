@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -152,17 +153,38 @@ func writePolicy(ctx context.Context, org *lc.Organization, name string, policy 
 	switch {
 	case e.ErrorCode == "WRITE_VERSION_MISMATCH" || hive.IsEtagMismatch(errors.New(e.Error)):
 		return errPolicyChanged
-	case e.HTTPStatus == status && refused.Code != "":
-		// The gateway checks a policy before it writes it, and repeats the status in those refusals.
+	case e.HTTPStatus == status && refused.contract:
+		// The gateway checks a policy before it writes it, and repeats the status in those refusals. Their text says
+		// which field is wrong and what is allowed, without a value of the record. An older gateway repeats a code.
+		if text := sentence(e.Error); text != "" && !strings.Contains(refused.Message, text) {
+			return fmt.Errorf("%w: %w: %s", errPolicyRefused, refused, text)
+		}
 		return fmt.Errorf("%w: %w", errPolicyRefused, refused)
 	case coded && !strings.HasPrefix(hiveError, "WRITE_OUTCOME_UNKNOWN"):
 		// Hive's own coded refusals come before its write. Any other text can be a proxy's, and is not relayed.
-		return fmt.Errorf("%w: HTTP %d: %.300s", errPolicyRefused, status, hiveError)
+		return fmt.Errorf("%w: HTTP %d: %s", errPolicyRefused, status, verdict(hiveError))
 	case e.ErrorCode == "WRITE_VERSION_UNSUPPORTED" || status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		status == http.StatusTooManyRequests:
 		return fmt.Errorf("%w: %w", errPolicyRefused, refused)
 	}
 	return fmt.Errorf("the policy write failed: HTTP %d", status)
+}
+
+var (
+	verdictCodeRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}`)
+	// oldVerdictRe matches the refusals of an earlier record store, which name the kind of record a second time.
+	oldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
+	// allowedVerdict is what a refusal may quote or refer to: the characters of a name, and the form of a reference.
+	allowedVerdict = strings.NewReplacer(`"_" or "-"`, "", "hive://secret/<name>", "")
+)
+
+// verdict is Hive's refusal of a record as an agent may see it. An earlier record store showed values of the record, which
+// can be a credential in the wrong field: of those refusals only the code is shown.
+func verdict(text string) string {
+	if rest := allowedVerdict.Replace(text); oldVerdictRe.MatchString(text) || strings.Contains(rest, `"`) || strings.Contains(rest, "hive://") {
+		return verdictCodeRe.FindString(text)
+	}
+	return sentence(text)
 }
 
 // failRollback reports a failed policy write. It names the release that was chosen: `back` counts from the release

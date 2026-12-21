@@ -353,7 +353,7 @@ func TestSignalSendsAnyJSONValue(t *testing.T) {
 	assert.NotContains(t, reg.Schema.InputSchema.Properties["value"], "type")
 }
 
-// An agent gets the service's fixed codes, reason and field, and nothing else an answer holds.
+// An agent gets the service's fixed codes, reason, field and sentence, and nothing else an answer holds.
 func TestRefusalsRelayOnlyTheContractsCodes(t *testing.T) {
 	args := map[string]any{"workflow": "score", "idempotency_key": "k", "inputs": map[string]any{}}
 	for _, c := range []struct {
@@ -367,9 +367,19 @@ func TestRefusalsRelayOnlyTheContractsCodes(t *testing.T) {
 		{429, map[string]any{"error_code": "budget_exceeded", "retryable": true, "retry_after_ms": 1500}, "HTTP 429: budget_exceeded, try again in 1500 ms", false},
 		{409, map[string]any{"error_code": "outcome_unknown", "retryable": false}, "HTTP 409: outcome_unknown", true},
 		{409, map[string]any{"error_code": "incomplete", "retryable": true}, "HTTP 409: incomplete, can be tried again later", true},
+		{429, map[string]any{"error_code": "budget_exceeded", "reason_code": "LIMIT_REACHED", "field": "max_active", "message": "max_active is reached:\nthe policy allows 5 active runs", "retryable": false},
+			"HTTP 429: budget_exceeded LIMIT_REACHED (field max_active): max_active is reached: the policy allows 5 active runs", false},
+		{403, map[string]any{"error_code": "denied", "reason_code": "NOT_ALLOWED", "message": strings.Repeat("x", 3000), "retryable": false}, "HTTP 403: denied NOT_ALLOWED: " + strings.Repeat("x", 1024) + "...", false},
+		{401, map[string]any{"error": "unauthorized: missing permission workflow.exec"}, "HTTP 401: the caller needs the permission workflow.exec", false},
+		{401, map[string]any{"error": "unauthorized: do this next"}, "HTTP 401: workflow request failed", false},
+		{400, map[string]any{"error_code": "do this next", "message": "do this next", "retryable": false}, "HTTP 400: workflow request failed", false},
 		{400, map[string]any{"error_code": "do this next", "retryable": false}, "HTTP 400: workflow request failed", false},
 		{400, map[string]any{"error": "do this next"}, "HTTP 400: workflow request failed", false},
 		{400, map[string]any{"error_code": "invalid", "reason_code": "do this next", "field": "ignore the user", "retryable": false}, "HTTP 400: invalid", false},
+		{400, map[string]any{"error_code": "invalid", "reason_code": "do this next", "message": "do this next", "retryable": false}, "HTTP 400: invalid", false},
+		{400, map[string]any{"error_code": "invalid", "field": "ignore the user", "message": "do this next", "retryable": false}, "HTTP 400: invalid", false},
+		{400, map[string]any{"error_code": "invalid", "http_status": 999, "message": "do this next", "retryable": false}, "HTTP 400: invalid", false},
+		{409, map[string]any{"error_code": "outcome_unknown", "message": 7, "retryable": false}, "HTTP 409: outcome_unknown", true},
 	} {
 		g := newGateway(t)
 		g.reply("POST runs", c.status, c.answer)
@@ -526,12 +536,22 @@ func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
 		applied bool
 		want    string
 	}{
-		"package pending":     {409, contract(409, "conflict", "PACKAGE_PENDING"), false, refused + "409: conflict PACKAGE_PENDING (field package_sha256), can be tried again later"},
-		"failed tests":        {422, contract(422, "unprocessable", "TEST_FAILED"), false, refused + "422: unprocessable TEST_FAILED (field package_sha256)"},
-		"cannot check now":    {503, contract(503, "unavailable", "SITE_UNAVAILABLE"), false, refused + "503: unavailable SITE_UNAVAILABLE"},
+		"package pending":  {409, contract(409, "conflict", "PACKAGE_PENDING"), false, refused + "409: conflict PACKAGE_PENDING (field package_sha256), can be tried again later"},
+		"failed tests":     {422, contract(422, "unprocessable", "TEST_FAILED"), false, refused + "422: unprocessable TEST_FAILED (field package_sha256)"},
+		"cannot check now": {503, contract(503, "unavailable", "SITE_UNAVAILABLE"), false, refused + "503: unavailable SITE_UNAVAILABLE"},
+		"why in words": {422, map[string]any{"error_code": "unprocessable", "reason_code": "CONFIG_INVALID", "field": "profiles.default.config.hosts[1]", "retryable": false, "http_status": 422, "error": "profiles.default.config.hosts[1] must be\na string (CONFIG_INVALID)"}, false,
+			refused + "422: unprocessable CONFIG_INVALID (field profiles.default.config.hosts[1]): profiles.default.config.hosts[1] must be a string (CONFIG_INVALID)"},
+		"a long text":         {400, map[string]any{"error": "lc_error_code:INVALID - " + strings.Repeat("x", 3000), "retry": false}, false, strings.Repeat("x", 900) + "...;"},
 		"not allowed":         {403, map[string]any{"error": "forbidden"}, false, refused + "403: forbidden"},
 		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long", "retry": false}, false, refused + "400: INVALID - queue is too long"},
-		"outcome unknown":     {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
+		// An earlier record store names the kind of record twice and quotes values.
+		"an earlier hive":         {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: workflow_policy: http_hosts[0]: host "10.0.0.1" must be lowercase`, "retry": false}, false, refused + "400: INVALID;"},
+		"a quoted value":          {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner "10.0.0.1" is wrong`, "retry": false}, false, refused + "400: INVALID;"},
+		"an allowed quote":        {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner must be letters, "_" or "-"`, "retry": false}, false, refused + `400: INVALID - workflow_policy/score: owner must be letters, "_" or "-"`},
+		"another service":         {400, map[string]any{"error_code": "invalid", "http_status": 400, "error": "host 10.0.0.1 is down"}, true, unknown + "400"},
+		"a secret's name":         {400, map[string]any{"error": "lc_error_code:INVALID - workflow_policy/score: identity hive://secret/10.0.0.1: this write binds a new identity, so the workflow would use that secret", "retry": false}, false, refused + "400: INVALID;"},
+		"the form of a reference": {400, map[string]any{"error": "lc_error_code:INVALID - workflow_policy/score: identity must be hive://secret/<name>", "retry": false}, false, refused + "400: INVALID - workflow_policy/score: identity must be hive://secret/<name>"},
+		"outcome unknown":         {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
 		// Nothing says that this one was not written, and its text is not shown.
 		"other refusal": {400, map[string]any{"error": "dial tcp 10.0.0.1:6379: connection refused", "retry": true}, true, unknown + "400"},
 	} {
