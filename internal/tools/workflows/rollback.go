@@ -153,10 +153,10 @@ func writePolicy(ctx context.Context, org *lc.Organization, name string, policy 
 	switch {
 	case e.ErrorCode == "WRITE_VERSION_MISMATCH" || hive.IsEtagMismatch(errors.New(e.Error)):
 		return errPolicyChanged
-	case e.HTTPStatus == status && refused.Code != "":
+	case e.HTTPStatus == status && refused.contract:
 		// The gateway checks a policy before it writes it, and repeats the status in those refusals. Their text says
 		// which field is wrong and what is allowed, without a value of the record. An older gateway repeats a code.
-		if text := sentence(e.Error); text != "" && refused.contract && !strings.Contains(refused.Message, text) {
+		if text := sentence(e.Error); text != "" && !strings.Contains(refused.Message, text) {
 			return fmt.Errorf("%w: %w: %s", errPolicyRefused, refused, text)
 		}
 		return fmt.Errorf("%w: %w", errPolicyRefused, refused)
@@ -174,12 +174,14 @@ var (
 	verdictCodeRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}`)
 	// oldVerdictRe matches the refusals of an earlier record store, which name the kind of record a second time.
 	oldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
+	// allowedVerdict is what a refusal may quote or refer to: the characters of a name, and the form of a reference.
+	allowedVerdict = strings.NewReplacer(`"_" or "-"`, "", "hive://secret/<name>", "")
 )
 
-// verdict is Hive's refusal of a record as an agent may see it. An earlier record store quoted values of the record, which
+// verdict is Hive's refusal of a record as an agent may see it. An earlier record store showed values of the record, which
 // can be a credential in the wrong field: of those refusals only the code is shown.
 func verdict(text string) string {
-	if oldVerdictRe.MatchString(text) || strings.Contains(strings.ReplaceAll(text, `"_" or "-"`, ""), `"`) {
+	if rest := allowedVerdict.Replace(text); oldVerdictRe.MatchString(text) || strings.Contains(rest, `"`) || strings.Contains(rest, "hive://") {
 		return verdictCodeRe.FindString(text)
 	}
 	return sentence(text)

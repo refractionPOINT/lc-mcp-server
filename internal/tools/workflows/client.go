@@ -206,16 +206,28 @@ var contractStatus = map[string]int{
 	"outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503,
 }
 
-// isContract reports whether an answer is the contract's Error: only its members, and the status of its code. The answer
+// isContract reports whether an answer is the contract's Error: only its members, in their shapes, and the status of its code. The answer
 // to a refused policy write also repeats the status, and has its text in error.
 func isContract(status int, code string, raw []byte) bool {
 	var members map[string]interface{}
 	if json.Unmarshal(raw, &members) != nil {
 		return false
 	}
-	for name := range members {
+	for name, value := range members {
 		switch name {
-		case "error_code", "reason_code", "field", "message", "retryable", "retry_after_ms", "error", "http_status":
+		case "error_code", "message", "retryable", "retry_after_ms", "error":
+		case "reason_code":
+			if reason, _ := value.(string); !reasonRe.MatchString(reason) {
+				return false
+			}
+		case "field":
+			if field, _ := value.(string); !fieldRe.MatchString(field) {
+				return false
+			}
+		case "http_status":
+			if value != float64(status) {
+				return false
+			}
 		default:
 			return false
 		}

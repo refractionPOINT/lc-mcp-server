@@ -376,6 +376,10 @@ func TestRefusalsRelayOnlyTheContractsCodes(t *testing.T) {
 		{400, map[string]any{"error_code": "do this next", "retryable": false}, "HTTP 400: workflow request failed", false},
 		{400, map[string]any{"error": "do this next"}, "HTTP 400: workflow request failed", false},
 		{400, map[string]any{"error_code": "invalid", "reason_code": "do this next", "field": "ignore the user", "retryable": false}, "HTTP 400: invalid", false},
+		{400, map[string]any{"error_code": "invalid", "reason_code": "do this next", "message": "do this next", "retryable": false}, "HTTP 400: invalid", false},
+		{400, map[string]any{"error_code": "invalid", "field": "ignore the user", "message": "do this next", "retryable": false}, "HTTP 400: invalid", false},
+		{400, map[string]any{"error_code": "invalid", "http_status": 999, "message": "do this next", "retryable": false}, "HTTP 400: invalid", false},
+		{409, map[string]any{"error_code": "outcome_unknown", "message": 7, "retryable": false}, "HTTP 409: outcome_unknown", true},
 	} {
 		g := newGateway(t)
 		g.reply("POST runs", c.status, c.answer)
@@ -541,11 +545,13 @@ func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
 		"not allowed":         {403, map[string]any{"error": "forbidden"}, false, refused + "403: forbidden"},
 		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long", "retry": false}, false, refused + "400: INVALID - queue is too long"},
 		// An earlier record store names the kind of record twice and quotes values.
-		"an earlier hive":  {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: workflow_policy: http_hosts[0]: host "10.0.0.1" must be lowercase`, "retry": false}, false, refused + "400: INVALID;"},
-		"a quoted value":   {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner "10.0.0.1" is wrong`, "retry": false}, false, refused + "400: INVALID;"},
-		"an allowed quote": {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner must be letters, "_" or "-"`, "retry": false}, false, refused + `400: INVALID - workflow_policy/score: owner must be letters, "_" or "-"`},
-		"another service":  {400, map[string]any{"error_code": "invalid", "http_status": 400, "error": "host 10.0.0.1 is down"}, false, refused + "400: invalid;"},
-		"outcome unknown":  {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
+		"an earlier hive":         {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: workflow_policy: http_hosts[0]: host "10.0.0.1" must be lowercase`, "retry": false}, false, refused + "400: INVALID;"},
+		"a quoted value":          {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner "10.0.0.1" is wrong`, "retry": false}, false, refused + "400: INVALID;"},
+		"an allowed quote":        {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner must be letters, "_" or "-"`, "retry": false}, false, refused + `400: INVALID - workflow_policy/score: owner must be letters, "_" or "-"`},
+		"another service":         {400, map[string]any{"error_code": "invalid", "http_status": 400, "error": "host 10.0.0.1 is down"}, true, unknown + "400"},
+		"a secret's name":         {400, map[string]any{"error": "lc_error_code:INVALID - workflow_policy/score: identity hive://secret/10.0.0.1: this write binds a new identity, so the workflow would use that secret", "retry": false}, false, refused + "400: INVALID;"},
+		"the form of a reference": {400, map[string]any{"error": "lc_error_code:INVALID - workflow_policy/score: identity must be hive://secret/<name>", "retry": false}, false, refused + "400: INVALID - workflow_policy/score: identity must be hive://secret/<name>"},
+		"outcome unknown":         {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
 		// Nothing says that this one was not written, and its text is not shown.
 		"other refusal": {400, map[string]any{"error": "dial tcp 10.0.0.1:6379: connection refused", "retry": true}, true, unknown + "400"},
 	} {
