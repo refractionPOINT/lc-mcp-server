@@ -65,6 +65,8 @@ type gatewayError struct {
 	// Sentence says why the call was refused, which field or limit it is about and what is allowed. It never holds a
 	// value that was sent. Empty when the service gave none.
 	Sentence string
+	// contract says that the whole answer has the shape of the contract's Error, so that its text can be relayed.
+	contract bool
 }
 
 // unknownOutcome says whether the service may have taken the call although it was not confirmed.
@@ -189,12 +191,47 @@ const maxSentence = 1024
 // sentence bounds the text of a refusal and keeps it on one line.
 func sentence(text string) string {
 	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
-		return unicode.IsControl(r) || unicode.IsSpace(r)
+		return unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
 	}), " ")
 	if len(text) > maxSentence {
 		text = strings.ToValidUTF8(text[:maxSentence], "") + "..."
 	}
 	return text
+}
+
+// contractStatus is the HTTP status of each code. A timeout or a lost answer can also be a 502 or a 504, and a body that
+// is too large or of another type a 413 or a 415.
+var contractStatus = map[string]int{
+	"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409,
+	"outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503,
+}
+
+// isContract reports whether an answer is the contract's Error: only its members, and the status of its code. The answer
+// to a refused policy write also repeats the status, and has its text in error.
+func isContract(status int, code string, raw []byte) bool {
+	var members map[string]interface{}
+	if json.Unmarshal(raw, &members) != nil {
+		return false
+	}
+	for name := range members {
+		switch name {
+		case "error_code", "reason_code", "field", "message", "retryable", "retry_after_ms", "error", "http_status":
+		default:
+			return false
+		}
+	}
+	if _, ok := members["retryable"].(bool); !ok {
+		return false
+	}
+	switch status {
+	case contractStatus[code]:
+		return true
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
+		return code == "unavailable" || code == "outcome_unknown"
+	case http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		return code == "invalid"
+	}
+	return false
 }
 
 // refusal builds the error of a non-2xx answer. A proxy's answer can repeat inputs or hold untrusted instructions, so
@@ -207,7 +244,7 @@ func refusal(status int, raw []byte) *gatewayError {
 		ErrorCode    string      `json:"error_code"`
 		ReasonCode   string      `json:"reason_code"`
 		Field        string      `json:"field"`
-		Text         string      `json:"message"`
+		Text         interface{} `json:"message"`
 		Retryable    bool        `json:"retryable"`
 		RetryAfterMS uint64      `json:"retry_after_ms"`
 	}
@@ -222,7 +259,10 @@ func refusal(status int, raw []byte) *gatewayError {
 		}
 		return out
 	}
-	out.Code, out.Message, out.Sentence = e.ErrorCode, e.ErrorCode, sentence(e.Text)
+	out.Code, out.Message, out.contract = e.ErrorCode, e.ErrorCode, isContract(status, e.ErrorCode, raw)
+	if text, _ := e.Text.(string); out.contract {
+		out.Sentence = sentence(text)
+	}
 	if reasonRe.MatchString(e.ReasonCode) {
 		out.Message += " " + e.ReasonCode
 	}

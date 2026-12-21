@@ -540,7 +540,12 @@ func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
 		"a long text":         {400, map[string]any{"error": "lc_error_code:INVALID - " + strings.Repeat("x", 3000), "retry": false}, false, strings.Repeat("x", 900) + "...;"},
 		"not allowed":         {403, map[string]any{"error": "forbidden"}, false, refused + "403: forbidden"},
 		"refused by the hive": {400, map[string]any{"error": "lc_error_code:INVALID - queue is too long", "retry": false}, false, refused + "400: INVALID - queue is too long"},
-		"outcome unknown":     {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
+		// An earlier record store names the kind of record twice and quotes values.
+		"an earlier hive":  {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: workflow_policy: http_hosts[0]: host "10.0.0.1" must be lowercase`, "retry": false}, false, refused + "400: INVALID;"},
+		"a quoted value":   {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner "10.0.0.1" is wrong`, "retry": false}, false, refused + "400: INVALID;"},
+		"an allowed quote": {400, map[string]any{"error": `lc_error_code:INVALID - workflow_policy/score: owner must be letters, "_" or "-"`, "retry": false}, false, refused + `400: INVALID - workflow_policy/score: owner must be letters, "_" or "-"`},
+		"another service":  {400, map[string]any{"error_code": "invalid", "http_status": 400, "error": "host 10.0.0.1 is down"}, false, refused + "400: invalid;"},
+		"outcome unknown":  {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
 		// Nothing says that this one was not written, and its text is not shown.
 		"other refusal": {400, map[string]any{"error": "dial tcp 10.0.0.1:6379: connection refused", "retry": true}, true, unknown + "400"},
 	} {
