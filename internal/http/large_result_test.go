@@ -3,10 +3,13 @@ package http
 import (
 	"context"
 	"encoding/base64"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/gcs"
@@ -81,4 +84,51 @@ func TestHTTPLargeResultWithGCSDisabledIsReturnedInline(t *testing.T) {
 	entries, err := os.ReadDir(tmp)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "nothing may be written to the server's temp directory")
+}
+
+// A result that takes too long to store is sent inline, in time for the request.
+func TestHTTPLargeResultIsSentInlineWhenStorageHangs(t *testing.T) {
+	uploads := make(chan struct{}, 1)
+	// Without the limit, the upload waits for this and is then refused.
+	storageEnds := make(chan struct{})
+	timer := time.AfterFunc(15*time.Second, func() { close(storageEnds) })
+	t.Cleanup(func() { timer.Stop() })
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case uploads <- struct{}{}:
+		default:
+		}
+		_, _ = io.Copy(io.Discard, r.Body) // so that a caller who leaves ends r's context
+		select {
+		case <-r.Context().Done():
+		case <-storageEnds:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	t.Cleanup(hung.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", hung.URL)
+	mgr, err := gcs.NewManager(context.Background(), &gcs.Config{BucketName: "bkt", TokenThreshold: 100, URLExpiryHours: 1, Enabled: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	content := strings.Repeat("row ", 4000)
+	registerOutcomeTool(t, false, func(context.Context, map[string]interface{}) (*mcp.CallToolResult, error) {
+		return tools.SuccessResult(map[string]any{"content": content}), nil
+	})
+	srv := newProtocolTestServer(t)
+	assert.Greater(t, storeTimeLimit, lcqlTimeLimit+5*time.Second, "time to store after a search is stopped and cancelled")
+	defer func(limit time.Duration) { storeTimeLimit = limit }(storeTimeLimit)
+	srv.gcsManager, storeTimeLimit = mgr, time.Second
+	headers := credHeaders()
+	headers["X-MCP-Tools"] = outcomeTool
+
+	start := time.Now()
+	resp := postJSON(t, srv, "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": outcomeTool}}, headers)
+
+	assert.Less(t, time.Since(start), 8*time.Second)
+	require.Equal(t, http.StatusOK, resp.Status, "%s", resp.Raw)
+	text, isErr := toolText(t, resp)
+	assert.False(t, isErr)
+	assert.Contains(t, text, content)
+	assert.Len(t, uploads, 1, "an upload was tried")
 }

@@ -256,3 +256,29 @@ func TestRunSavedQueryStopsAtTheTimeLimit(t *testing.T) {
 	assert.Contains(t, out["note"], "This result is incomplete")
 	assert.Equal(t, int32(1), api.cancels.Load())
 }
+
+// With no rows to return, the answer is an error that a caller who knows only the name
+// of the query can act on.
+func TestRunSavedQuerySaysWhenNothingWasFoundInTime(t *testing.T) {
+	api := &savedQueryAPI{pages: 1, rowsPerPage: 1}
+	rest := api.handler(t)
+	slowPageEnds := time.After(15 * time.Second)
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/search/q-1" {
+			select {
+			case <-r.Context().Done():
+			case <-slowPageEnds:
+			}
+		}
+		rest(w, r)
+	})
+	ctx := tools.WithLCQLDeadline(fakeAPI.Context(t, auth.AuthModeUIDOAuth, orgA), time.Now().Add(time.Second))
+
+	res, err := tools.CallTool(ctx, "run_saved_query", map[string]interface{}{"query_name": "my-query"})
+
+	require.NoError(t, err)
+	require.True(t, res.IsError, resultText(res))
+	assert.Contains(t, resultText(res), "does not mean that nothing matches")
+	assert.Contains(t, resultText(res), "run a changed copy of it with run_lcql_query. The saved query is: -1h | * | NEW_PROCESS | *")
+	assert.Equal(t, int32(1), api.cancels.Load())
+}

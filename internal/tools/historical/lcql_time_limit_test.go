@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
+	"github.com/refractionpoint/lc-mcp-go/internal/largebody"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,6 +135,17 @@ func TestLCQLToolsSayWhenNothingWasFoundInTime(t *testing.T) {
 		api := slowSearch(t, 3, 0, slowWays["the pages never end"])
 		text, isError := callWithLimit(t, "run_lcql_query", map[string]interface{}{"query": "-1h | * | * | *"})
 		noAnswer(t, text, isError)
+		assert.Equal(t, int32(1), api.cancels.Load())
+	})
+	t.Run("while large rows wait for their turn to be decoded", func(t *testing.T) {
+		done, err := largebody.BeforeDecode(t.Context(), largebody.SmallBytes) // another call has the turn
+		require.NoError(t, err)
+		defer done()
+		api := &lcqlSearchAPI{pages: 2, rowsPerPage: 2, padBytes: 300 << 10}
+		fakeAPI.Handle(t, api.handler(t))
+		text, isError := callWithLimit(t, "run_lcql_query", map[string]interface{}{"query": "-1h | * | * | *"})
+		noAnswer(t, text, isError)
+		assert.NotContains(t, text, "too busy")
 		assert.Equal(t, int32(1), api.cancels.Load())
 	})
 	for _, tool := range []string{"run_lcql_query", "run_lcql_query_free"} {

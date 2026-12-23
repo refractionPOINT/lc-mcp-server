@@ -48,6 +48,10 @@ const (
 	lcqlTimeLimit = requestTimeout - 40*time.Second
 )
 
+// storeTimeLimit is when, after a call arrives, the server gives up on storing a large
+// result and sends it inline. The 15 seconds left are to send it. Only tests change it.
+var storeTimeLimit = requestTimeout - 15*time.Second
+
 // Server represents the HTTP server for MCP OAuth mode
 type Server struct {
 	config           *config.Config

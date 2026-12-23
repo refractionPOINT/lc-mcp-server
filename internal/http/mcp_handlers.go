@@ -407,7 +407,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, call *mc
 	}
 
 	// Wrap large results with GCS if available
-	wrappedResult := gcs.WrapMCPResult(ctx, result, toolName)
+	storeCtx, cancelStore := context.WithDeadline(ctx, startTime.Add(storeTimeLimit))
+	wrappedResult := gcs.WrapMCPResult(storeCtx, result, toolName)
+	cancelStore()
 
 	// Return success response
 	s.writeRPCResult(w, call, wrappedResult, false)

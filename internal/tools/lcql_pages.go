@@ -28,7 +28,7 @@ const lcqlFaster = "use a shorter time range (to cover a long period, run one se
 // lcqlOutOfTimeNoRows is the error for a search stopped at its deadline with no rows
 // to return. It is not an empty result: that would read as "no such event".
 const lcqlOutOfTimeNoRows = "The search did not finish: it reached the time limit for one call and was stopped. " +
-	"It had returned no results by then, but it had not searched all of the data, so this does not mean that nothing matches. " +
+	"No complete page of results had been read by then, and it had not searched all of the data, so this does not mean that nothing matches. " +
 	"To get an answer, " + lcqlFaster + "."
 
 type lcqlDeadlineKey struct{}
@@ -237,9 +237,13 @@ func LCQLOutOfTime(ctx context.Context) *mcp.CallToolResult {
 
 // LCQLResult is the answer of an LCQL tool for rows read by CollectLCQLRows: the
 // result of LCQLRowsResult, or an error when the search was stopped at its deadline
-// before it returned a row.
+// before it returned a row. A tool that runs a query its caller did not write gives it
+// as "query_str" in extra; the error then says how to run a changed copy.
 func LCQLResult(r LCQLRows, extra map[string]interface{}) *mcp.CallToolResult {
 	if r.Truncated == TruncatedTimeLimit && len(r.Rows) == 0 {
+		if query, ok := extra["query_str"].(string); ok {
+			return ErrorResultf("%s This tool runs the saved query as it is: run a changed copy of it with run_lcql_query. The saved query is: %s", lcqlOutOfTimeNoRows, query)
+		}
 		return ErrorResult(lcqlOutOfTimeNoRows)
 	}
 	return SuccessResult(LCQLRowsResult(r, extra))
