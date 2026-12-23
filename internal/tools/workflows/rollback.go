@@ -55,6 +55,7 @@ func handleRollback(ctx context.Context, args map[string]interface{}) (*mcp.Call
 	} else {
 		to.ReleaseSHA256 = b.out["to"].(string)
 	}
+	// Without a result the SDK sent no write. When a write was sent, the result names the chosen release, also with an error.
 	done, err := org.WorkflowRollback(ctx, name, to)
 	if done == nil {
 		return fail(fmt.Errorf("nothing was written: %w", beforeRollback(err, name, to.Back)))
@@ -118,16 +119,16 @@ func failRollback(err error, release string) (*mcp.CallToolResult, error) {
 	case errors.Is(err, lc.ErrWorkflowRecordChanged):
 		return fail(fmt.Errorf("the write was refused because the policy changed after it was read: read workflow_current_release "+
 			"to see what is selected now, and if this rollback is still wanted, %s", again))
-	case !unclearWrite(err):
+	case refusedWrite(err):
 		return fail(fmt.Errorf("the policy write was refused and nothing was written: %w; once that is resolved, %s", sdkError(err), again))
 	}
 	return failUnknown(fmt.Errorf("the policy write failed: %w", sdkError(err)), "read workflow_status and workflow_current_release to see which release is selected, and "+again)
 }
 
-// unclearWrite says whether the policy may have changed although the write was not confirmed. The gateway answers a
-// guarded write that was refused with a code. An answer without one can be another service's, so it settles nothing.
-func unclearWrite(err error) bool {
+// refusedWrite says whether an answer proves that the policy did not change. The gateway answers a guarded write that was
+// refused with a code. No answer, or one without a code, which can be another service's, proves nothing.
+func refusedWrite(err error) bool {
 	var e *lc.WorkflowError
-	return lc.IsWorkflowOutcomeUnknown(err) ||
-		errors.As(err, &e) && (e.Code == "invalid_response" || e.Code == "conflict" && e.Reason == "" && e.Message == "")
+	return errors.As(err, &e) && e.Status != 0 && !e.Unknown && e.Code != "invalid_response" &&
+		(e.Code != "conflict" || e.Reason != "" || e.Message != "")
 }

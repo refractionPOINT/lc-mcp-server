@@ -296,12 +296,18 @@ func details(reason, field string, retryable bool, retryAfterMS uint64) string {
 	return text
 }
 
-// sdkError is an error of the SDK's workflow calls in the form of this client's own refusals. The SDK relays a text of
-// the service only when the contract promises that it holds no value. Other errors are returned as they are.
+// sdkError is an error of the SDK's workflow calls as an agent may see it: a refusal in the form of this client's own, or
+// a fixed text. The SDK relays a text of the service only when the contract promises that it holds no value, and its own
+// refusals of a policy name fields and never values.
 func sdkError(err error) error {
 	var e *lc.WorkflowError
-	if !errors.As(err, &e) || e.Status == 0 {
-		return err
+	switch {
+	case errors.As(err, &e) && e.Status != 0:
+		return &gatewayError{Status: e.Status, Code: e.Code, Message: e.Code + details(e.Reason, e.Field, e.Retryable, e.RetryAfterMS), Sentence: sentence(e.Message)}
+	case e != nil && e.Code == "authentication_failed":
+		return errors.New("authentication failed")
+	case errors.Is(err, lc.ErrWorkflowRequest), errors.Is(err, lc.ErrWorkflowIncomplete):
+		return errors.New(sentence(err.Error()))
 	}
-	return &gatewayError{Status: e.Status, Code: e.Code, Message: e.Code + details(e.Reason, e.Field, e.Retryable, e.RetryAfterMS), Sentence: sentence(e.Message)}
+	return errors.New("the request to the workflows API failed or got no answer")
 }

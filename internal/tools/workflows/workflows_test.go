@@ -57,7 +57,8 @@ type gateway struct {
 	denied map[string]bool
 	// afterGet runs (under the lock) once a hive record has been read, to change it before the caller writes.
 	afterGet func(key string)
-	// answerWrite, when set, may answer a data write itself: applied says whether the record still changes.
+	// answerWrite, when set, may answer a data write itself: applied says whether the record still changes. A status of 0,
+	// here and in routes, drops the connection without an answer.
 	answerWrite func(hiveWrite) (status int, body any, applied bool)
 }
 
@@ -84,6 +85,9 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	send := func(status int, v any) {
+		if status == 0 {
+			panic(http.ErrAbortHandler) // drop the connection
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)

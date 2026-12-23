@@ -596,6 +596,14 @@ func TestRollbackRefusals(t *testing.T) {
 		assert.Equal(t, "p2", g.records[policyHive+"/score"]["sys_mtd"].(map[string]any)["etag"], "the other writer's record is kept")
 		assert.NotContains(t, calls, "GET activations/score")
 	})
+	t.Run("no answer about the history", func(t *testing.T) {
+		g := newGateway(t)
+		g.reply("POST releases/history", 0, nil)
+		g.seed(policyHive, "score", livePolicy, "p1")
+		res, _ := run(t, "workflow_rollback", map[string]any{"workflow": "score", "back": float64(1)})
+		require.True(t, res.IsError)
+		assert.Equal(t, `nothing was written: cannot read the live policy of "score" and its releases, or build the policy to write: the request to the workflows API failed or got no answer`, text(res))
+	})
 	t.Run("another workflow's history", func(t *testing.T) {
 		g := newGateway(t)
 		g.reply("POST releases/history", 200, map[string]any{"workflow": "other", "items": history()})
@@ -645,6 +653,7 @@ func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
 		"a secret's name":           {400, map[string]any{"error": "lc_error_code:INVALID - workflow_policy/score: identity hive://secret/10.0.0.1: this write binds a new identity, so the workflow would use that secret", "retry": false}, false, refused + "400: invalid;"},
 		"the form of a reference":   {400, map[string]any{"error": "lc_error_code:INVALID - workflow_policy/score: identity must be hive://secret/<name>", "retry": false}, false, refused + "400: invalid: workflow_policy/score: identity must be hive://secret/<name>"},
 		"outcome unknown":           {502, map[string]any{"error": "write outcome unknown", "error_code": "WRITE_OUTCOME_UNKNOWN", "retryable": false}, true, unknown + "502"},
+		"no answer":                 {0, nil, true, "the policy write failed: the request to the workflows API failed or got no answer"},
 		"a conflict without a code": {409, map[string]any{"error": "conflict at 10.0.0.1"}, true, unknown + "409"},
 		// Nothing says that this one was not written, and its text is not shown.
 		"other refusal": {400, map[string]any{"error": "dial tcp 10.0.0.1:6379: connection refused", "retry": true}, true, unknown + "400"},
@@ -660,6 +669,7 @@ func TestRollbackReportsWhyTheWriteFailed(t *testing.T) {
 			assert.Contains(t, text(res), "use `to` = "+oldSHA+", not `back`")
 			assert.NotContains(t, text(res), "the policy changed")
 			assert.NotContains(t, text(res), "10.0.0.1")
+			assert.NotContains(t, text(res), "127.0.0.1")
 			assert.Equal(t, c.applied, strings.Contains(text(res), "outcome is unknown"), text(res))
 			_, _, writes := g.snapshot()
 			assert.Len(t, writes, 1, "a policy write is never sent again")
