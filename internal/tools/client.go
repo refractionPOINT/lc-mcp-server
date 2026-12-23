@@ -100,7 +100,7 @@ type OrganizationClient interface {
 	InsightObjectsBatch(insightReq lc.InsightObjectsBatchRequest) (lc.InsightObjectBatchResponse, error)
 	ValidateLCQLQuery(query string) (*lc.ValidationResponse, error)
 	EstimateLCQLQueryBilling(query string) (*lc.BillingEstimate, error)
-	ValidateAndEstimateLCQLQuery(query string) (*lc.QueryValidationResult, error)
+	ValidateAndEstimateLCQLQueryWithContext(ctx context.Context, query string) (*lc.QueryValidationResult, error)
 
 	// Artifacts
 	ExportArtifact(artifactID string, deadline time.Time) (io.ReadCloser, error)

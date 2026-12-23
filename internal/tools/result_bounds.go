@@ -45,6 +45,10 @@ const (
 	TruncatedDefaultRowLimit = "default_row_limit"
 	// TruncatedMaxResultBytes: the rows reached MaxResultBytes.
 	TruncatedMaxResultBytes = "max_result_bytes"
+	// TruncatedTimeLimit: an LCQL search was stopped at its deadline (see
+	// WithLCQLDeadline). Unlike the others it is not a complete answer: the search
+	// did not get to all of the data.
+	TruncatedTimeLimit = "time_limit"
 )
 
 // BoundedRows collects rows as their encoded JSON up to a byte ceiling.
@@ -179,6 +183,10 @@ func TruncationNote(reason string, rows int, narrow string) string {
 		}
 		return fmt.Sprintf("Only the first %d rows are returned because the result is too large to return whole (the result size cap is %d MiB); "+
 			"there are more. To see the rest, %s.", rows, MaxResultBytes>>20, narrow)
+	case TruncatedTimeLimit:
+		return fmt.Sprintf("This result is incomplete: the search reached the time limit for one call and was stopped before it finished. "+
+			"Only the %d rows found by then are returned. It had not searched all of the data, so there may be more matches, "+
+			"and one that is missing here may still exist. To see the rest, %s.", rows, narrow)
 	}
 	return ""
 }

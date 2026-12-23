@@ -219,3 +219,23 @@ func TestHTTPToolOutcomeInvokeScopeErrorAndPanic(t *testing.T) {
 		})
 	}
 }
+
+// Every tool call carries the deadline of its LCQL searches, early enough for the
+// answer to be sent before the request is cut off.
+func TestHTTPToolCallCarriesTheLCQLDeadline(t *testing.T) {
+	s := newProtocolTestServer(t)
+	var deadline time.Time
+	registerOutcomeTool(t, false, func(ctx context.Context, _ map[string]interface{}) (*mcp.CallToolResult, error) {
+		searchCtx, cancel := tools.LCQLSearchContext(ctx)
+		defer cancel()
+		deadline, _ = searchCtx.Deadline()
+		return tools.SuccessResult("ok"), nil
+	})
+	headers := credHeaders()
+	headers["X-MCP-Tools"] = outcomeTool
+	before := time.Now()
+	resp := postJSON(t, s, "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": outcomeTool}}, headers)
+	require.Equal(t, http.StatusOK, resp.Status)
+	assert.WithinRange(t, deadline, before.Add(lcqlTimeLimit), time.Now().Add(lcqlTimeLimit))
+	assert.LessOrEqual(t, lcqlTimeLimit, requestTimeout-30*time.Second, "time to cancel the search and send the answer")
+}
