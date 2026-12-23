@@ -246,8 +246,14 @@ func RegisterRunLCQLQuery() {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
 
+			ctx, cancel := tools.LCQLSearchContext(ctx)
+			defer cancel()
+
 			// Validate the LCQL query before executing
-			if valid, errMsg := tools.ValidateLCQLQuery(org, query); !valid {
+			if valid, errMsg := tools.ValidateLCQLQuery(ctx, org, query); !valid {
+				if errRes := tools.LCQLOutOfTime(ctx); errRes != nil {
+					return errRes, nil
+				}
 				return tools.ErrorResultf("invalid LCQL query: %s", errMsg), nil
 			}
 
@@ -272,7 +278,7 @@ func RegisterRunLCQLQuery() {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
 
-			return tools.SuccessResult(tools.LCQLRowsResult(rows, nil)), nil
+			return tools.LCQLResult(rows, nil), nil
 		},
 	})
 }
@@ -331,8 +337,14 @@ func RegisterRunLCQLQueryFree() {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
 
+			ctx, cancel := tools.LCQLSearchContext(ctx)
+			defer cancel()
+
 			// Validate the LCQL query before executing
-			if valid, errMsg := tools.ValidateLCQLQuery(org, preparedQuery); !valid {
+			if valid, errMsg := tools.ValidateLCQLQuery(ctx, org, preparedQuery); !valid {
+				if errRes := tools.LCQLOutOfTime(ctx); errRes != nil {
+					return errRes, nil
+				}
 				// The positions in a parse error count in preparedQuery, which may
 				// start with the default time range added above; report them in
 				// the query the caller wrote.
@@ -360,7 +372,7 @@ func RegisterRunLCQLQueryFree() {
 				return tools.ErrorResultf("failed to fetch query results: %v", err), nil
 			}
 
-			return tools.SuccessResult(tools.LCQLRowsResult(rows, nil)), nil
+			return tools.LCQLResult(rows, nil), nil
 		},
 	})
 }
@@ -394,7 +406,7 @@ func RegisterValidateLCQLQuery() {
 			}
 
 			// Validate the LCQL query
-			valid, errMsg := tools.ValidateLCQLQuery(org, query)
+			valid, errMsg := tools.ValidateLCQLQuery(ctx, org, query)
 
 			response := map[string]any{
 				"valid": valid,
@@ -439,7 +451,7 @@ func RegisterEstimateLCQLQuery() {
 			}
 
 			// Get full validation result including billing estimates
-			result := tools.ValidateLCQLQueryFull(org, query)
+			result := tools.ValidateLCQLQueryFull(ctx, org, query)
 
 			// Build response with consistent structure (matching analyze_lcql_query)
 			response := map[string]any{
@@ -494,7 +506,7 @@ func RegisterAnalyzeLCQLQuery() {
 			}
 
 			// Get full validation result including billing estimates
-			result := tools.ValidateLCQLQueryFull(org, query)
+			result := tools.ValidateLCQLQueryFull(ctx, org, query)
 
 			response := map[string]any{
 				"query": query,

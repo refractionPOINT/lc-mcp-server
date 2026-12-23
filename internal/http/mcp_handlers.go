@@ -274,6 +274,10 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, call *mc
 		ctx = auth.WithPermissionCache(ctx, s.permissionCache)
 	}
 
+	// Counted from the start of the call, so that what comes before the tool runs
+	// takes no time away from sending the answer.
+	ctx = tools.WithLCQLDeadline(ctx, startTime.Add(lcqlTimeLimit))
+
 	// Set permission enforcement based on config
 	ctx = auth.WithPermissionEnforcement(ctx, s.config.Features.EnforceAIAgentOperate)
 	// Carried so indirect dispatch applies the same "oid is required" rule.
@@ -403,7 +407,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, call *mc
 	}
 
 	// Wrap large results with GCS if available
-	wrappedResult := gcs.WrapMCPResult(ctx, result, toolName)
+	storeCtx, cancelStore := context.WithDeadline(ctx, startTime.Add(storeTimeLimit))
+	wrappedResult := gcs.WrapMCPResult(storeCtx, result, toolName)
+	cancelStore()
 
 	// Return success response
 	s.writeRPCResult(w, call, wrappedResult, false)

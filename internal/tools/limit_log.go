@@ -24,6 +24,7 @@ const (
 	limitDownloadBytes = "download_bytes"    // MaxInlineDownloadBytes
 	limitExportBytes   = "export_bytes"      // a CSV export; 0 when the caller chose the size
 	limitMemory        = "memory"            // no room in time to decode a large answer
+	limitTime          = "time"              // the deadline of WithLCQLDeadline
 )
 
 // limitValues are the values this server sets for each limit. Only these are

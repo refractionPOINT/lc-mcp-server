@@ -16,8 +16,8 @@ type LCQLValidator interface {
 	ValidateLCQLQuery(query string) (*lc.ValidationResponse, error)
 	// EstimateLCQLQueryBilling returns billing estimates for an LCQL query.
 	EstimateLCQLQueryBilling(query string) (*lc.BillingEstimate, error)
-	// ValidateAndEstimateLCQLQuery validates and estimates billing concurrently.
-	ValidateAndEstimateLCQLQuery(query string) (*lc.QueryValidationResult, error)
+	// ValidateAndEstimateLCQLQueryWithContext validates and estimates billing concurrently.
+	ValidateAndEstimateLCQLQueryWithContext(ctx context.Context, query string) (*lc.QueryValidationResult, error)
 }
 
 // ExtractAndValidateSID extracts and validates a sensor ID from tool arguments.
@@ -85,13 +85,13 @@ type LCQLValidationResult struct {
 // Returns:
 //   - bool: true if the query is valid, false otherwise
 //   - string: error message if validation failed, empty string if valid
-func ValidateLCQLQuery(validator LCQLValidator, query string) (bool, string) {
-	result := ValidateLCQLQueryFull(validator, query)
+func ValidateLCQLQuery(ctx context.Context, validator LCQLValidator, query string) (bool, string) {
+	result := ValidateLCQLQueryFull(ctx, validator, query)
 	return result.Valid, result.Error
 }
 
 // ValidateLCQLQueryFull validates an LCQL query and returns full validation details including billing estimates.
-// This uses the concurrent ValidateAndEstimateLCQLQuery API for better performance.
+// This uses the concurrent ValidateAndEstimateLCQLQueryWithContext API for better performance.
 //
 // Parameters:
 //   - validator: Any type implementing LCQLValidator (e.g., *lc.Organization)
@@ -99,7 +99,7 @@ func ValidateLCQLQuery(validator LCQLValidator, query string) (bool, string) {
 //
 // Returns:
 //   - *LCQLValidationResult: Full validation result including billing estimates
-func ValidateLCQLQueryFull(validator LCQLValidator, query string) *LCQLValidationResult {
+func ValidateLCQLQueryFull(ctx context.Context, validator LCQLValidator, query string) *LCQLValidationResult {
 	if query == "" {
 		return &LCQLValidationResult{
 			Valid: false,
@@ -108,7 +108,7 @@ func ValidateLCQLQueryFull(validator LCQLValidator, query string) *LCQLValidatio
 	}
 
 	// Use SDK's concurrent validation + billing estimation
-	resp, err := validator.ValidateAndEstimateLCQLQuery(query)
+	resp, err := validator.ValidateAndEstimateLCQLQueryWithContext(ctx, query)
 	if err != nil {
 		return &LCQLValidationResult{
 			Valid: false,

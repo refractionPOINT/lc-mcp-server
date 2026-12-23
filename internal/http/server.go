@@ -33,7 +33,24 @@ const (
 	// dispatch through the lc_call_tool meta-tool, rather than a bounded set of
 	// tools. It is therefore exempt from the indirect-dispatch bound.
 	ProfileAPIAccess = "api_access"
+
+	// requestTimeout is how long one request may take, its answer included. It is
+	// long to support sensor commands. The hosted service also runs behind a proxy
+	// that cuts a request off after as long.
+	requestTimeout = 10 * time.Minute
+
+	// lcqlTimeLimit is when, after a call arrives, an LCQL tool stops its search and
+	// answers with what it has. The Search API gives up on an aggregation after 9
+	// minutes, with an error of its own that says so: the limit is above that, for
+	// a search about to end to end by itself. The 40 seconds left are to cancel the
+	// search (up to 5 seconds) and to send the answer (up to tools.MaxResultBytes of
+	// rows) on an instance that serves other calls too.
+	lcqlTimeLimit = requestTimeout - 40*time.Second
 )
+
+// storeTimeLimit is when, after a call arrives, the server gives up on storing a large
+// result and sends it inline. The 15 seconds left are to send it. Only tests change it.
+var storeTimeLimit = requestTimeout - 15*time.Second
 
 // Server represents the HTTP server for MCP OAuth mode
 type Server struct {
@@ -169,8 +186,8 @@ func New(cfg *config.Config, logger *slog.Logger, sdkCache *auth.SDKCache, gcsMa
 	s.server = &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.HTTP.Port),
 		Handler:           s.withMiddleware(mux),
-		ReadTimeout:       10 * time.Minute, // Increased to support long-running sensor commands
-		WriteTimeout:      10 * time.Minute, // Increased to support long-running sensor commands
+		ReadTimeout:       requestTimeout,
+		WriteTimeout:      requestTimeout,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20, // 1 MB

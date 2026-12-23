@@ -3,9 +3,11 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -18,11 +20,54 @@ const LCQLDefaultRowLimit = DefaultRowLimit
 // lcqlNarrow is how a caller asks an LCQL tool a smaller question.
 const lcqlNarrow = "narrow the time range or filter, select fewer fields, or aggregate (for example COUNT ... GROUP BY)"
 
+// lcqlFaster is how a caller gives an LCQL tool a search that ends in time. An
+// aggregation is no help here: it has to read all of the data before it answers.
+const lcqlFaster = "use a shorter time range (to cover a long period, run one search for each part of it), " +
+	"or a narrower sensor selector, event type or filter"
+
+// lcqlOutOfTimeNoRows is the error for a search stopped at its deadline with no rows
+// to return. It is not an empty result: that would read as "no such event".
+const lcqlOutOfTimeNoRows = "The search did not finish: it reached the time limit for one call and was stopped. " +
+	"It had no rows to return by then, but it had not searched all of the data, so this does not mean that nothing matches. " +
+	"To get an answer, " + lcqlFaster + "."
+
+type lcqlDeadlineKey struct{}
+
+// errLCQLDeadline is the cause of a context that ended at the deadline of
+// WithLCQLDeadline, as opposed to a caller who left.
+var errLCQLDeadline = errors.New("the LCQL time limit was reached")
+
+// WithLCQLDeadline makes the LCQL tools called with ctx stop their search at
+// deadline and answer with what they have. A server that cuts requests off sets it,
+// early enough for the answer to be sent. When ctx already has one, the earlier
+// applies.
+func WithLCQLDeadline(ctx context.Context, deadline time.Time) context.Context {
+	if set, ok := ctx.Value(lcqlDeadlineKey{}).(time.Time); ok && set.Before(deadline) {
+		return ctx
+	}
+	return context.WithValue(ctx, lcqlDeadlineKey{}, deadline)
+}
+
+// LCQLSearchContext is the context for every request of one LCQL search: ctx, ended
+// at the deadline of WithLCQLDeadline when there is one.
+func LCQLSearchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Value(lcqlDeadlineKey{}).(time.Time); ok {
+		return context.WithDeadlineCause(ctx, deadline, errLCQLDeadline)
+	}
+	return context.WithCancel(ctx)
+}
+
+// lcqlOutOfTime is whether ctx, from LCQLSearchContext, ended at its deadline.
+func lcqlOutOfTime(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errLCQLDeadline)
+}
+
 // LCQLLimitDescription documents the limit argument of the LCQL tools.
 var LCQLLimitDescription = fmt.Sprintf("Maximum number of results to return, must be greater than 0. "+
 	"Defaults to %d when omitted. Results are also cut at %d MiB of row data whatever the limit; "+
-	"a cut result has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest.",
-	LCQLDefaultRowLimit, MaxResultBytes>>20)
+	"a cut result has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. "+
+	"So does the result of a search stopped because it ran for too long (truncated_reason '%s'): it is incomplete, whatever the limit.",
+	LCQLDefaultRowLimit, MaxResultBytes>>20, TruncatedTimeLimit)
 
 // LCQLLimit is the row limit an LCQL tool collects up to.
 type LCQLLimit struct {
@@ -66,8 +111,8 @@ type LCQLRows struct {
 	// the last page read, or pages not fetched.
 	HasMore bool
 	// Truncated is why rows were left out other than the caller's own limit:
-	// TruncatedDefaultRowLimit, TruncatedMaxResultBytes, or "" when they were
-	// not.
+	// TruncatedDefaultRowLimit, TruncatedMaxResultBytes, TruncatedTimeLimit, or ""
+	// when they were not.
 	Truncated string
 	// Partial is set when any page read was known to be non-exhaustive (batch
 	// fetch errors, oversized events, batches abandoned as too slow). Its
@@ -86,14 +131,25 @@ type LCQLRows struct {
 // the iterator to cancel the search. The first row is kept whatever maxBytes
 // is, up to maxPageBytes. No page takes more memory than maxPageBytes of rows,
 // one of them decoded, whatever its size, and large rows are decoded one at a
-// time across all calls.
+// time across all calls. When ctx, from LCQLSearchContext, reaches its deadline,
+// between pages or inside one, the rows read by then are returned as cut for
+// TruncatedTimeLimit, not as an error.
 func CollectLCQLRows(ctx context.Context, iter LCQLPageIterator, limit LCQLLimit, maxBytes int) (LCQLRows, error) {
 	rows := NewBoundedRows(maxBytes, limit.Rows)
 	var out LCQLRows
 	stopped := ""
+	outOfTime := func() (LCQLRows, error) {
+		logCut(ctx, limitTime, 0, rows.Len(), rows.Bytes)
+		out.Rows, out.Bytes = rows.Rows, rows.Bytes
+		out.HasMore, out.Truncated = true, TruncatedTimeLimit
+		return out, nil
+	}
 	for stopped == "" && iter.HasMore() {
 		page, err := iter.NextLimited(lc.PageLimits{MaxRows: limit.Rows - rows.Len(), MaxBytes: maxPageBytes})
 		if err != nil {
+			if lcqlOutOfTime(ctx) {
+				return outOfTime()
+			}
 			out.Rows, out.Bytes = rows.Rows, rows.Bytes
 			return out, err
 		}
@@ -106,6 +162,9 @@ func CollectLCQLRows(ctx context.Context, iter LCQLPageIterator, limit LCQLLimit
 			page.Rows[i] = nil // not held twice: as received, and as encoded in rows
 			kept, err := addRow[lc.Dict](ctx, rows, raw)
 			if err != nil {
+				if lcqlOutOfTime(ctx) {
+					return outOfTime()
+				}
 				out.Rows, out.Bytes = rows.Rows, rows.Bytes
 				return out, err
 			}
@@ -165,6 +224,31 @@ func mergeLCQLPartial(into, page *lc.SearchPartialInfo) *lc.SearchPartialInfo {
 	return into
 }
 
+// LCQLOutOfTime is the answer of an LCQL tool that failed before it could read any
+// rows because ctx, from LCQLSearchContext, reached its deadline. It is nil when ctx
+// did not.
+func LCQLOutOfTime(ctx context.Context) *mcp.CallToolResult {
+	if !lcqlOutOfTime(ctx) {
+		return nil
+	}
+	logCut(ctx, limitTime, 0, 0, 0)
+	return ErrorResult(lcqlOutOfTimeNoRows)
+}
+
+// LCQLResult is the answer of an LCQL tool for rows read by CollectLCQLRows: the
+// result of LCQLRowsResult, or an error when the search was stopped at its deadline
+// before it returned a row. A tool that runs a query its caller did not write gives it
+// as "query_str" in extra; the error then says how to run a changed copy.
+func LCQLResult(r LCQLRows, extra map[string]interface{}) *mcp.CallToolResult {
+	if r.Truncated == TruncatedTimeLimit && len(r.Rows) == 0 {
+		if query, ok := extra["query_str"].(string); ok {
+			return ErrorResultf("%s This tool runs the saved query as it is: run a changed copy of it with run_lcql_query. The saved query is: %s", lcqlOutOfTimeNoRows, query)
+		}
+		return ErrorResult(lcqlOutOfTimeNoRows)
+	}
+	return SuccessResult(LCQLRowsResult(r, extra))
+}
+
 // LCQLRowsResult is the tool result for rows read by CollectLCQLRows: "results"
 // and "has_more", plus "partial" when the search was non-exhaustive, and
 // "truncated_reason" with a "note" when a bound other than the caller's limit
@@ -178,7 +262,11 @@ func LCQLRowsResult(r LCQLRows, extra map[string]interface{}) map[string]interfa
 	if r.Partial != nil {
 		out["partial"] = r.Partial
 	}
-	SetTruncation(out, r.Truncated, len(r.Rows), lcqlNarrow)
+	narrow := lcqlNarrow
+	if r.Truncated == TruncatedTimeLimit {
+		narrow = lcqlFaster
+	}
+	SetTruncation(out, r.Truncated, len(r.Rows), narrow)
 	if r.PartialUnknown {
 		note, _ := out["note"].(string)
 		out["note"] = strings.TrimSpace(note + " The search returned far more data than could be read, " +

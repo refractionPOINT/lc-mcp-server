@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"math"
 	"testing"
@@ -34,7 +35,7 @@ func (m *mockLCQLValidator) EstimateLCQLQueryBilling(query string) (*lc.BillingE
 	return &lc.BillingEstimate{}, nil
 }
 
-func (m *mockLCQLValidator) ValidateAndEstimateLCQLQuery(query string) (*lc.QueryValidationResult, error) {
+func (m *mockLCQLValidator) ValidateAndEstimateLCQLQueryWithContext(_ context.Context, query string) (*lc.QueryValidationResult, error) {
 	if m.validateAndEstimateFunc != nil {
 		return m.validateAndEstimateFunc(query)
 	}
@@ -48,7 +49,7 @@ func TestValidateLCQLQuery(t *testing.T) {
 	t.Run("empty query returns error", func(t *testing.T) {
 		mock := &mockLCQLValidator{}
 
-		valid, errMsg := ValidateLCQLQuery(mock, "")
+		valid, errMsg := ValidateLCQLQuery(t.Context(), mock, "")
 
 		if valid {
 			t.Error("expected valid to be false for empty query")
@@ -68,7 +69,7 @@ func TestValidateLCQLQuery(t *testing.T) {
 			},
 		}
 
-		valid, errMsg := ValidateLCQLQuery(mock, "-1h | * | * | / exists")
+		valid, errMsg := ValidateLCQLQuery(t.Context(), mock, "-1h | * | * | / exists")
 
 		if !valid {
 			t.Error("expected valid to be true for valid query")
@@ -88,7 +89,7 @@ func TestValidateLCQLQuery(t *testing.T) {
 			},
 		}
 
-		valid, errMsg := ValidateLCQLQuery(mock, "-1h | * | limit:10")
+		valid, errMsg := ValidateLCQLQuery(t.Context(), mock, "-1h | * | limit:10")
 
 		if valid {
 			t.Error("expected valid to be false for invalid query")
@@ -105,7 +106,7 @@ func TestValidateLCQLQuery(t *testing.T) {
 			},
 		}
 
-		valid, errMsg := ValidateLCQLQuery(mock, "-1h | * | * | / exists")
+		valid, errMsg := ValidateLCQLQuery(t.Context(), mock, "-1h | * | * | / exists")
 
 		if valid {
 			t.Error("expected valid to be false when API returns error")
@@ -128,7 +129,7 @@ func TestValidateLCQLQuery(t *testing.T) {
 		}
 
 		testQuery := "-24h | plat == windows | NEW_PROCESS | event/FILE_PATH contains 'cmd.exe'"
-		ValidateLCQLQuery(mock, testQuery)
+		ValidateLCQLQuery(t.Context(), mock, testQuery)
 
 		if receivedQuery != testQuery {
 			t.Errorf("expected query '%s' to be passed to validator, got '%s'", testQuery, receivedQuery)
@@ -145,7 +146,7 @@ func TestValidateLCQLQuery(t *testing.T) {
 			},
 		}
 
-		valid, errMsg := ValidateLCQLQuery(mock, "-1h | * | * | / exists")
+		valid, errMsg := ValidateLCQLQuery(t.Context(), mock, "-1h | * | * | / exists")
 
 		if valid {
 			t.Error("expected valid to be false for nil validation response")
@@ -160,7 +161,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 	t.Run("empty query returns error result", func(t *testing.T) {
 		mock := &mockLCQLValidator{}
 
-		result := ValidateLCQLQueryFull(mock, "")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "")
 
 		if result.Valid {
 			t.Error("expected Valid to be false for empty query")
@@ -187,7 +188,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 			},
 		}
 
-		result := ValidateLCQLQueryFull(mock, "-1h | * | * | / exists")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "-1h | * | * | / exists")
 
 		if !result.Valid {
 			t.Error("expected Valid to be true")
@@ -225,7 +226,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 			},
 		}
 
-		result := ValidateLCQLQueryFull(mock, "-1h | * | * | / exists")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "-1h | * | * | / exists")
 
 		if !result.Valid {
 			t.Error("expected Valid to be true")
@@ -246,7 +247,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 			},
 		}
 
-		result := ValidateLCQLQueryFull(mock, "-1h | * | * | / exists")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "-1h | * | * | / exists")
 
 		if !result.Valid {
 			t.Error("expected Valid to be true")
@@ -273,7 +274,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 			},
 		}
 
-		result := ValidateLCQLQueryFull(mock, "-1h | * | invalid")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "-1h | * | invalid")
 
 		if result.Valid {
 			t.Error("expected Valid to be false")
@@ -290,7 +291,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 			},
 		}
 
-		result := ValidateLCQLQueryFull(mock, "-1h | * | * | / exists")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "-1h | * | * | / exists")
 
 		if result.Valid {
 			t.Error("expected Valid to be false when API returns error")
@@ -310,7 +311,7 @@ func TestValidateLCQLQueryFull(t *testing.T) {
 			},
 		}
 
-		result := ValidateLCQLQueryFull(mock, "-1h | * | * | / exists")
+		result := ValidateLCQLQueryFull(t.Context(), mock, "-1h | * | * | / exists")
 
 		if result.Valid {
 			t.Error("expected Valid to be false when validation response is nil")

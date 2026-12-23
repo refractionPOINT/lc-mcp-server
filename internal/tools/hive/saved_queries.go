@@ -281,6 +281,9 @@ func RegisterRunSavedQuery() {
 				return tools.ErrorResult("saved query does not contain a valid query string"), nil
 			}
 
+			ctx, cancel := tools.LCQLSearchContext(ctx)
+			defer cancel()
+
 			// Execute the query page by page and stop at the limit. A whole-query
 			// call would fetch every page before the limit could apply. Close cancels
 			// the search server-side when the loop stops before its last page.
@@ -298,10 +301,10 @@ func RegisterRunSavedQuery() {
 				return tools.ErrorResultf("failed to execute query: %v", err), nil
 			}
 
-			return tools.SuccessResult(tools.LCQLRowsResult(rows, map[string]interface{}{
+			return tools.LCQLResult(rows, map[string]interface{}{
 				"count":     len(rows.Rows),
 				"query_str": queryStr,
-			})), nil
+			}), nil
 		},
 	})
 }

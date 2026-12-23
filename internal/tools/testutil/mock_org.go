@@ -315,7 +315,7 @@ func (m *MockOrganization) EstimateLCQLQueryBilling(query string) (*lc.BillingEs
 	return &lc.BillingEstimate{}, nil
 }
 
-func (m *MockOrganization) ValidateAndEstimateLCQLQuery(query string) (*lc.QueryValidationResult, error) {
+func (m *MockOrganization) ValidateAndEstimateLCQLQueryWithContext(_ context.Context, query string) (*lc.QueryValidationResult, error) {
 	if m.ValidateAndEstimateLCQLQueryFunc != nil {
 		return m.ValidateAndEstimateLCQLQueryFunc(query)
 	}
