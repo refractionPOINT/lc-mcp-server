@@ -15,7 +15,7 @@ require (
 	github.com/mark3labs/mcp-go v1.4.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/redis/go-redis/v9 v9.17.2
-	github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261216185415-d9793981da89
+	github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261223224940-03089e41e2e1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
@@ -50,6 +50,7 @@ require (
 	github.com/googleapis/gax-go/v2 v2.17.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
+	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/rs/zerolog v1.34.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
@@ -26,6 +27,8 @@ import (
 )
 
 const testOID = "11111111-1111-4111-8111-111111111111"
+
+const policyHive = lc.WorkflowPolicyHive
 
 var fakeAPI *testutil.FakeAPI
 
@@ -182,7 +185,13 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		} else if exists {
 			usr = rec["usr_mtd"].(map[string]any)
 		}
-		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": "etag-" + strconv.Itoa(len(g.writes)), "write_version": "v-" + strconv.Itoa(len(g.writes))}}
+		etag, version := "etag-"+strconv.Itoa(len(g.writes)), "v-"+strconv.Itoa(len(g.writes))
+		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": etag, "write_version": version}}
+		if g.answerWrite == nil {
+			// The receipt of a guarded write.
+			answer = map[string]any{"etag": etag, "write_version": version, "record_id": map[string]any{
+				"hive": map[string]any{"name": parts[0], "partition": testOID}, "name": name, "guid": sourceOID}}
+		}
 		send(status, answer)
 	default:
 		send(404, map[string]string{"error": "unexpected hive call " + r.Method + " " + path})

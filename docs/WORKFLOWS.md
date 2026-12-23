@@ -103,8 +103,12 @@ live one) or `to` (a `release_sha256` from `workflow_release_history`). The tool
 1. reads the live `workflow_policy/<workflow>` record,
 2. reads the policy's retained history,
 3. writes that release's executable fields (package, profile, grants, review) with **today's** live controls, so a
-   pause, `max_*` limits or a queue set since that release stay as they are, and
+   pause, `max_*` limits, a queue or `approvers` set since that release stay as they are, and
 4. reads the activation status, which it returns (check that `state` is `ready`).
+
+The Go SDK does steps 1 to 3. When the live policy has a setting that this version of the server does not know, the
+rollback is refused, the setting is named and nothing is written: the write would remove it. Roll back in the console
+or with an up-to-date `limacharlie` CLI, or update the server.
 
 The write is guarded by the etag and the write version of the record read in step 1, and is sent once. A concurrent
 change is refused, not overwritten. A write that fails says whether it was refused (nothing was written, with the

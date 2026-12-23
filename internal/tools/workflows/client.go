@@ -275,16 +275,33 @@ func refusal(status int, raw []byte) *gatewayError {
 	if text, _ := e.Text.(string); out.contract {
 		out.Sentence = sentence(text)
 	}
-	if reasonRe.MatchString(e.ReasonCode) {
-		out.Message += " " + e.ReasonCode
-	}
-	if fieldRe.MatchString(e.Field) {
-		out.Message += " (field " + e.Field + ")"
-	}
-	if e.RetryAfterMS > 0 {
-		out.Message += fmt.Sprintf(", try again in %d ms", e.RetryAfterMS)
-	} else if e.Retryable {
-		out.Message += ", can be tried again later"
-	}
+	out.Message += details(e.ReasonCode, e.Field, e.Retryable, e.RetryAfterMS)
 	return out
+}
+
+// details is the reason, the field and the retry advice of a refusal, after its code.
+func details(reason, field string, retryable bool, retryAfterMS uint64) string {
+	text := ""
+	if reasonRe.MatchString(reason) {
+		text += " " + reason
+	}
+	if fieldRe.MatchString(field) {
+		text += " (field " + field + ")"
+	}
+	if retryAfterMS > 0 {
+		text += fmt.Sprintf(", try again in %d ms", retryAfterMS)
+	} else if retryable {
+		text += ", can be tried again later"
+	}
+	return text
+}
+
+// sdkError is an error of the SDK's workflow calls in the form of this client's own refusals. The SDK relays a text of
+// the service only when the contract promises that it holds no value. Other errors are returned as they are.
+func sdkError(err error) error {
+	var e *lc.WorkflowError
+	if !errors.As(err, &e) || e.Status == 0 {
+		return err
+	}
+	return &gatewayError{Status: e.Status, Code: e.Code, Message: e.Code + details(e.Reason, e.Field, e.Retryable, e.RetryAfterMS), Sentence: sentence(e.Message)}
 }
