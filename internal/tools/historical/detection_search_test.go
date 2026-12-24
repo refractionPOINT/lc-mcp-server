@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,10 +31,12 @@ const (
 
 // quietAPI answers searches for detections as the API does: from the newest to the
 // oldest, a page at a time, and with an error when it reads quiet seconds of data
-// without a match. at are the times the detections were made, the newest first.
+// without a match. It finds detections by the time they were stored, up to 3 minutes
+// outside of the range, and returns those with an event in the range. at are the times
+// they were made and stored, the newest first.
 type quietAPI struct {
 	at []int
-	// lateBy is how long before it was made the event of a detection was.
+	// lateBy is how long before that the event of a detection was.
 	lateBy  map[int]int
 	quiet   int
 	perPage int
@@ -49,7 +53,9 @@ func (s *quietAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	start, _ := strconv.Atoi(q.Get("start"))
 	end, _ := strconv.Atoi(q.Get("end"))
-	position := end
+	const slack = 3 * 60
+	oldest, newest := start-slack, end+slack
+	position := newest
 	next := 0
 	s.mu.Lock()
 	s.pages++
@@ -66,33 +72,37 @@ func (s *quietAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detects := []map[string]any{}
-	for ; next < len(s.at) && s.at[next] >= start && len(detects) < s.perPage; next++ {
-		if s.at[next] > end {
+	for ; next < len(s.at) && s.at[next] >= oldest && len(detects) < s.perPage; next++ {
+		stored := s.at[next]
+		event := stored - s.lateBy[stored]
+		if stored > newest || event < start || event > end {
 			continue
 		}
-		if position-s.at[next] > s.quiet {
+		if position-stored > s.quiet {
+			oldest = stored
 			break
 		}
-		position = s.at[next]
-		detects = append(detects, map[string]any{"detect_id": fmt.Sprintf("d-%d", position), "gen_time": int64(position) * 1000,
-			"routing": map[string]any{"event_time": int64(position-s.lateBy[position]) * 1000}})
+		position = stored
+		detects = append(detects, map[string]any{"detect_id": fmt.Sprintf("d-%d", stored), "gen_time": int64(stored) * 1000,
+			"routing": map[string]any{"event_time": int64(event) * 1000}})
 	}
 	resp := map[string]any{"detects": detects}
 	if len(detects) == s.perPage {
 		resp["next_cursor"] = strconv.Itoa(next)
-	} else {
-		// The page reads on for more: the ones it has are lost if it gives up.
-		oldest := start
-		if next < len(s.at) && s.at[next] >= start {
-			oldest = s.at[next]
-		}
-		if position-oldest > s.quiet {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(gaveUpBody))
-			return
-		}
+	} else if position-oldest > s.quiet {
+		// The page read on for more: the ones it has are lost.
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(gaveUpBody))
+		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// made returns the ranges searched, first pages only.
+func (s *quietAPI) made() [][2]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][2]int(nil), s.searches...)
 }
 
 type detectionsAnswer struct {
@@ -149,14 +159,14 @@ func TestDetectionSearchThatFindsNothingInTime(t *testing.T) {
 		out, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, nil)
 
 		require.Empty(t, failed)
-		assert.Equal(t, [][2]int{{rangeEnd - 10*day, rangeEnd}, {rangeEnd - day, rangeEnd}}, api.searches)
+		assert.Equal(t, [][2]int{{rangeEnd - 10*day, rangeEnd}, {rangeEnd - day, rangeEnd}}, api.made())
 		assert.Zero(t, out.Count)
 		assert.True(t, out.HasMore)
 		assert.Equal(t, tools.TruncatedTimeLimit, out.Reason)
 		assert.Contains(t, out.Note, "only the newest part of the time range was searched, from 2023-11-13T22:13:20Z (1699913600) to 2023-11-14T22:13:20Z (1700000000)")
 		assert.Contains(t, out.Note, "Nothing was found in that part. The time before it was not searched")
 		start, end := nextRange(t, out.Note)
-		assert.Equal(t, [2]int{rangeEnd - 2*day, rangeEnd - day}, [2]int{start, end})
+		assert.Equal(t, [2]int{rangeEnd - 2*day, rangeEnd - day + overlap}, [2]int{start, end})
 		assert.Equal(t, 1, strings.Count(logs.String(), `"tool":"get_historic_detections","outcome":"cut","limit":"time","limit_value":0,"returned_rows":0,`), logs.String())
 	})
 
@@ -171,7 +181,7 @@ func TestDetectionSearchThatFindsNothingInTime(t *testing.T) {
 		assert.Equal(t, 2, out.Count)
 		assert.True(t, out.HasMore)
 		assert.Equal(t, tools.TruncatedTimeLimit, out.Reason)
-		assert.Contains(t, out.Note, "The 2 detections returned are those of that part.")
+		assert.Contains(t, out.Note, "What was found in that part is returned (2 detections).")
 	})
 
 	t.Run("searches a smaller part when the first gives up too", func(t *testing.T) {
@@ -181,10 +191,10 @@ func TestDetectionSearchThatFindsNothingInTime(t *testing.T) {
 		out, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, nil)
 
 		require.Empty(t, failed)
-		assert.Equal(t, [][2]int{{rangeEnd - 10*day, rangeEnd}, {rangeEnd - day, rangeEnd}, {rangeEnd - day/10, rangeEnd}}, api.searches)
+		assert.Equal(t, [][2]int{{rangeEnd - 10*day, rangeEnd}, {rangeEnd - day, rangeEnd}, {rangeEnd - day/10, rangeEnd}}, api.made())
 		assert.Zero(t, out.Count)
 		start, end := nextRange(t, out.Note)
-		assert.Equal(t, [2]int{rangeEnd - 2*day/10, rangeEnd - day/10}, [2]int{start, end})
+		assert.Equal(t, [2]int{rangeEnd - 2*day/10, rangeEnd - day/10 + overlap}, [2]int{start, end})
 	})
 
 	t.Run("is an error when no part ends in time", func(t *testing.T) {
@@ -200,7 +210,7 @@ func TestDetectionSearchThatFindsNothingInTime(t *testing.T) {
 		assert.Contains(t, failed, "The same search again is likely to end the same way")
 		assert.Contains(t, failed, "search a shorter time range")
 		assert.NotContains(t, failed, "hard deadline")
-		assert.Len(t, api.searches, 1+smallerSearches, "no more searches than that")
+		assert.Len(t, api.made(), 1+smallerSearches, "no more searches than that")
 		assert.Equal(t, 1, strings.Count(logs.String(), `"limit":"time"`), logs.String())
 	})
 
@@ -212,21 +222,48 @@ func TestDetectionSearchThatFindsNothingInTime(t *testing.T) {
 
 		assert.Contains(t, failed, "The search did not finish")
 		assert.NotContains(t, failed, "newest part")
-		assert.Len(t, api.searches, 1)
+		assert.Len(t, api.made(), 1)
 	})
 
-	t.Run("has no note when the newest part holds as many as asked for", func(t *testing.T) {
-		api := &quietAPI{quiet: 2 * day, perPage: 10, at: []int{rangeEnd - hour, rangeEnd - 2*hour, rangeEnd - 9*day}}
-		fakeAPI.Handle(t, api.ServeHTTP)
+	// A result cut for its rows still says that not all of the time was searched.
+	for name, c := range map[string]struct {
+		found        int
+		limit        float64 // 0 for none
+		rows         int
+		reason, note string
+	}{
+		"the caller's own limit": {found: 2, limit: 1, rows: 1, reason: tools.TruncatedTimeLimit, note: "because that is the limit asked for"},
+		"the default limit":      {found: tools.DefaultRowLimit + 1, rows: tools.DefaultRowLimit, reason: tools.TruncatedDefaultRowLimit, note: "because no limit was given"},
+	} {
+		t.Run("says so in a result cut at "+name, func(t *testing.T) {
+			api := &quietAPI{quiet: 2 * day, perPage: 10}
+			for i := range c.found {
+				api.at = append(api.at, rangeEnd-hour-i)
+			}
+			// The first search finds nothing before it is given up.
+			api.slow = func(w http.ResponseWriter, _ *http.Request) {
+				api.slow = nil
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(gaveUpBody))
+			}
+			fakeAPI.Handle(t, api.ServeHTTP)
+			args := map[string]interface{}{}
+			if c.limit > 0 {
+				args["limit"] = c.limit
+			}
 
-		out, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, map[string]interface{}{"limit": float64(1)})
+			out, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, args)
 
-		require.Empty(t, failed)
-		assert.Equal(t, "d-"+strconv.Itoa(rangeEnd-hour), out.Detections[0].DetectID)
-		assert.Equal(t, 1, out.Count)
-		assert.False(t, out.HasMore)
-		assert.Empty(t, out.Note)
-	})
+			require.Empty(t, failed)
+			assert.Equal(t, c.rows, out.Count)
+			assert.True(t, out.HasMore)
+			assert.Equal(t, c.reason, out.Reason)
+			assert.Contains(t, out.Note, c.note)
+			assert.Contains(t, out.Note, "only the newest part of the time range was searched, from 2023-11-13T22:13:20Z (1699913600)")
+			assert.Contains(t, out.Note, "The time before it was not searched")
+			assert.NotContains(t, out.Note, "To go on", "the rest of the part comes first")
+		})
+	}
 }
 
 func TestDetectionSearchStoppedAfterSomePages(t *testing.T) {
@@ -248,16 +285,16 @@ func TestDetectionSearchStoppedAfterSomePages(t *testing.T) {
 		assert.True(t, out.HasMore)
 		assert.Equal(t, tools.TruncatedTimeLimit, out.Reason)
 		assert.Contains(t, out.Note, "This result is incomplete")
-		assert.Contains(t, out.Note, "Only the 4 detections found by then")
+		assert.Contains(t, out.Note, "All it had found by then is returned (4 detections)")
 		assert.Contains(t, out.Note, "had got to about 2023-11-14T19:13:20Z (1699989200)")
 		_, end := nextRange(t, out.Note)
-		assert.Equal(t, rangeEnd-3*hour+storedWithin, end, "not from the time of the late events: that would leave days out")
-		assert.Len(t, api.searches, 1, "no other search")
+		assert.Equal(t, rangeEnd-3*hour+overlap, end, "not from the time of the late events: that would leave days out")
+		assert.Len(t, api.made(), 1, "no other search")
 		assert.Equal(t, 1, strings.Count(logs.String(), `"outcome":"cut","limit":"time","limit_value":0,"returned_rows":4,`), logs.String())
 	})
 
 	t.Run("does not name the same range again", func(t *testing.T) {
-		api := &quietAPI{quiet: 60, perPage: 1, at: []int{rangeEnd - 30}}
+		api := &quietAPI{quiet: 4 * 60, perPage: 1, at: []int{rangeEnd - 30}}
 		fakeAPI.Handle(t, api.ServeHTTP)
 
 		out, failed := searchFor(t, detectionsContext(t), rangeEnd-8*60, rangeEnd, nil)
@@ -274,13 +311,22 @@ func TestDetectionSearchStoppedAfterSomePages(t *testing.T) {
 // like, and gets to the start of the range.
 func TestDetectionSearchNotesLeadToTheRest(t *testing.T) {
 	start := rangeEnd - 10*day
+	lastHour := &quietAPI{quiet: 17 * 60, perPage: 2, at: []int{rangeEnd - 20*60, rangeEnd - 50*60}}
 	for name, api := range map[string]*quietAPI{
 		"nothing":                   {quiet: 2 * day, perPage: 2},
 		"one, far back":             {quiet: 2 * day, perPage: 2, at: []int{rangeEnd - 9*day}},
 		"groups with quiet between": {quiet: 9 * hour, perPage: 2, at: []int{rangeEnd - 5, rangeEnd - 10, rangeEnd - 11, rangeEnd - 3*day, rangeEnd - 3*day - 1, rangeEnd - 3*day - 2, rangeEnd - 7*day, start}},
-		"one page, then quiet":      {quiet: day, perPage: 1, at: []int{rangeEnd - hour, rangeEnd - 8*day}},
+		// The first part searched starts a day before the end.
+		"stored 4 minutes after the event, across the start of a part": {quiet: 2 * day, perPage: 2, at: []int{rangeEnd - day + 4*60}, lateBy: map[int]int{rangeEnd - day + 4*60: 5 * 60}},
+		// Nothing longer than the shortest part ends in time.
+		"an hour in the shortest parts": lastHour,
+		"one page, then quiet":          {quiet: day, perPage: 1, at: []int{rangeEnd - hour, rangeEnd - 8*day}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			start := start
+			if api == lastHour {
+				start = rangeEnd - hour
+			}
 			fakeAPI.Handle(t, api.ServeHTTP)
 			ctx := detectionsContext(t)
 			seen := map[string]bool{}
@@ -301,7 +347,7 @@ func TestDetectionSearchNotesLeadToTheRest(t *testing.T) {
 				if from == start {
 					break
 				}
-				from, to = max(from-2*(to-from), start), from // a longer part, as the note says
+				from, to = max(from-2*(to-from), start), from+overlap // a longer part, as the note says
 			}
 			for _, at := range api.at {
 				assert.Contains(t, seen, "d-"+strconv.Itoa(at))
@@ -329,7 +375,7 @@ func TestDetectionSearchStopsAtTheTimeLimit(t *testing.T) {
 		assert.Equal(t, 2, out.Count)
 		assert.True(t, out.HasMore)
 		assert.Equal(t, tools.TruncatedTimeLimit, out.Reason)
-		assert.Contains(t, out.Note, "Only the 2 detections found by then")
+		assert.Contains(t, out.Note, "All it had found by then is returned (2 detections)")
 	})
 
 	t.Run("with an error when there are none", func(t *testing.T) {
@@ -341,20 +387,37 @@ func TestDetectionSearchStopsAtTheTimeLimit(t *testing.T) {
 
 		assert.Less(t, time.Since(deadline), answersWithin)
 		assert.Contains(t, failed, "The search did not finish")
+		assert.NotContains(t, failed, "newest part", "no other search was made")
 	})
 
 	t.Run("and the smaller searches have one of their own", func(t *testing.T) {
-		defer func(limit time.Duration) { smallerSearchesTime = limit }(smallerSearchesTime)
-		smallerSearchesTime = testTimeLimit
+		defer func(limit time.Duration) { smallerSearchTime = limit }(smallerSearchTime)
+		smallerSearchTime = testTimeLimit
 		api := &quietAPI{quiet: 60, perPage: 10, slow: hangs, slowFrom: 2}
 		fakeAPI.Handle(t, api.ServeHTTP)
 		started := time.Now()
 
 		_, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, nil)
 
-		assert.Less(t, time.Since(started), testTimeLimit+answersWithin)
+		assert.Less(t, time.Since(started), smallerSearches*testTimeLimit+answersWithin)
 		assert.Contains(t, failed, "The search did not finish")
-		assert.Len(t, api.searches, 2)
+		assert.Len(t, api.made(), 1+smallerSearches)
+	})
+
+	t.Run("in a smaller search, and names only the one that was made", func(t *testing.T) {
+		api := &quietAPI{quiet: 60, perPage: 10, slow: hangs, slowFrom: 2}
+		fakeAPI.Handle(t, api.ServeHTTP)
+		deadline := time.Now().Add(testTimeLimit)
+
+		_, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), deadline), rangeEnd-10*day, rangeEnd, nil)
+
+		assert.Less(t, time.Since(deadline), answersWithin)
+		assert.Contains(t, failed, "from 2023-11-13T22:13:20Z (1699913600), did not finish either")
+		assert.Len(t, api.made(), 2)
+	})
+
+	t.Run("and an ordinary call ends before a client that waits 60 seconds gives up", func(t *testing.T) {
+		assert.Less(t, 25*time.Second+smallerSearches*smallerSearchTime, 60*time.Second)
 	})
 }
 
@@ -386,10 +449,77 @@ func TestDetectionSearchStoppedAtAnUnknownPlace(t *testing.T) {
 	})
 	require.NoError(t, err)
 	note := found.note(asked)
-	assert.Contains(t, note, "Only the 1 detections found by then")
+	assert.Contains(t, note, "All it had found by then is returned (1 detection)")
 	assert.Contains(t, note, "search a shorter time range")
 	assert.NotContains(t, note, "To go on")
 	assert.NotContains(t, note, "1970")
+}
+
+// The place reached is that of the last page that says so.
+func TestDetectionSearchKeepsThePlaceReached(t *testing.T) {
+	pages := map[string]*lc.LimitedRecords{
+		"":  {Records: []json.RawMessage{[]byte(fmt.Sprintf(`{"detect_id":"d-1","gen_time":%d}`, int64(rangeEnd-hour)*1000))}, NextCursor: "2"},
+		"2": {Records: []json.RawMessage{[]byte(`{"detect_id":"d-2"}`)}, NextCursor: "3"},
+		"3": {NextCursor: "4"},
+	}
+	found, err := searchDetections(context.Background(), lc.HistoricalDetectionsRequest{Start: rangeEnd - 10*day, End: rangeEnd}, 10, func(_ context.Context, req lc.HistoricalDetectionsRequest, _ lc.PageLimits) (*lc.LimitedRecords, error) {
+		if page := pages[req.Cursor]; page != nil {
+			return page, nil
+		}
+		return nil, context.DeadlineExceeded
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, found.rows.Len())
+	assert.Equal(t, rangeEnd-hour, found.reached)
+}
+
+// A range that ends in the future has nothing in it after now.
+func TestDetectionSearchThatEndsInTheFuture(t *testing.T) {
+	now := int(time.Now().Unix())
+	asked := lc.HistoricalDetectionsRequest{Start: now - 10*day, End: now + 365*day}
+	found := detectionSearch{rows: tools.NewBoundedRows(1, 0), start: now - day, end: asked.End}
+	start, end := nextRange(t, found.note(asked))
+	assert.InDelta(t, now-2*day, start, 60, "as long as the part searched, and not a year")
+	assert.Equal(t, now-day+overlap, end)
+}
+
+// The range to go on with is never wider than the one that took too long.
+func TestDetectionSearchOfAShortPartStopped(t *testing.T) {
+	asked := lc.HistoricalDetectionsRequest{Start: rangeEnd - hour, End: rangeEnd, SID: "a-sensor"}
+	rows := tools.NewBoundedRows(100, 1)
+	_, err := rows.Add("a row")
+	require.NoError(t, err)
+	found := detectionSearch{rows: rows, tooLong: true, start: rangeEnd - shortestPart, end: rangeEnd, reached: rangeEnd - 30}
+	note := found.note(asked)
+	assert.NotContains(t, note, "To go on")
+	assert.Contains(t, note, "search a shorter time range")
+	assert.NotContains(t, note, "give a sid", "it has one")
+}
+
+func TestTookTooLong(t *testing.T) {
+	ctx := context.Background()
+	timedOut := func(op string) error {
+		return &url.Error{Op: "Get", URL: "x", Err: &net.OpError{Op: op, Net: "tcp", Err: context.DeadlineExceeded}}
+	}
+	assert.False(t, tookTooLong(ctx, timedOut("dial")), "the API cannot be reached")
+	assert.True(t, tookTooLong(ctx, timedOut("read")))
+}
+
+// The time-out is what the caller has to know, whatever happens to the smaller search.
+func TestDetectionSearchWhenTheSmallerOneFails(t *testing.T) {
+	api := &quietAPI{quiet: 2 * day, perPage: 10, slowFrom: 2, slow: func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"something else"}`))
+	}}
+	fakeAPI.Handle(t, api.ServeHTTP)
+
+	_, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, nil)
+
+	assert.Contains(t, failed, "The search did not finish")
+	assert.Contains(t, failed, "search a shorter time range")
+	assert.Contains(t, failed, `A search of only the newest part, from 2023-11-13T22:13:20Z (1699913600), failed: api error: 403 Forbidden: {"error":"something else"}.`)
+	assert.NotContains(t, failed, "did not finish either")
+	assert.Len(t, api.made(), 2)
 }
 
 // Only a search that took too long is searched again or explained as one.
@@ -410,7 +540,7 @@ func TestDetectionSearchOtherFailures(t *testing.T) {
 			_, failed := searchFor(t, detectionsContext(t), rangeEnd-10*day, rangeEnd, nil)
 
 			assert.Equal(t, "failed to get historical detections: api error: 400 Bad Request: "+body, failed)
-			assert.Len(t, api.searches, 1)
+			assert.Len(t, api.made(), 1)
 			assert.NotContains(t, logs.String(), `"limit":"time"`)
 		})
 	}
@@ -428,7 +558,7 @@ func TestDetectionSearchOtherFailures(t *testing.T) {
 		_, failed := searchFor(t, tools.WithLCQLDeadline(ctx, time.Now().Add(time.Hour)), rangeEnd-10*day, rangeEnd, nil)
 
 		assert.Contains(t, failed, "context canceled")
-		assert.Len(t, api.searches, 1)
+		assert.Len(t, api.made(), 1)
 		assert.NotContains(t, logs.String(), `"limit":"time"`)
 	})
 }
@@ -439,9 +569,10 @@ func TestSmallerSearchStarts(t *testing.T) {
 		start, end int
 		want       []int
 	}{
-		"ten days":                   {now - 10*day, now, []int{now - day, now - day/10}},
-		"an hour":                    {now - hour, now, []int{now - 360}},
-		"half an hour":               {now - hour/2, now, []int{now - shortestPart}},
+		"ten days":     {now - 10*day, now, []int{now - day, now - day/10}},
+		"an hour":      {now - hour, now, []int{now - shortestPart}},
+		"half an hour": {now - hour/2, now, []int{now - shortestPart}},
+		"what a note names after a shortest part": {now - shortestPart - overlap, now, []int{now - shortestPart}},
 		"eight minutes":              {now - 8*60, now, nil},
 		"years are taken as 30 days": {0, now, []int{now - 3*day, now - 3*day/10}},
 		"an end in the future":       {now - 10*day, now + 365*day, []int{now - day, now - day/10}},

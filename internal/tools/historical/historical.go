@@ -1,6 +1,7 @@
 package historical
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -634,13 +635,21 @@ func RegisterGetHistoricDetections() {
 					tools.LogDefaultRowLimit(ctx, detects)
 				}
 			}
-			tools.SetTruncation(result, reason, detects.Len(), "narrow the time range, or filter by sid or cat")
-			// A search cut for its rows has what was asked for: the newest ones.
-			if note := found.note(req); note != "" && found.stopped == "" {
+			const narrow = "narrow the time range, or filter by sid or cat"
+			tools.SetTruncation(result, reason, detects.Len(), narrow)
+			note := ""
+			if found.stopped == "" {
+				note = found.note(req)
+			} else if part := found.cutNote(req); part != "" {
+				note = tools.TruncationNote(cmp.Or(reason, found.stopped), detects.Len(), narrow) + part
+			}
+			if note != "" {
 				tools.LogTimeLimit(ctx, detects)
 				result["has_more"] = true
-				result["truncated_reason"] = tools.TruncatedTimeLimit
 				result["note"] = note
+				if reason == "" {
+					result["truncated_reason"] = tools.TruncatedTimeLimit
+				}
 			}
 
 			return tools.SuccessResult(result), nil
