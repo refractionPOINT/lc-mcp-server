@@ -197,6 +197,31 @@ func TestFailedStepLeadsToItsChildRun(t *testing.T) {
 	assert.Contains(t, reg.Description, "complete only when the answer has no `cursor`")
 }
 
+// The service can learn a new kind or reason before this server does. Such an answer still reaches the agent, unchanged.
+func TestValuesOfANewerServiceArePassedOn(t *testing.T) {
+	g := newGateway(t)
+	status := map[string]any{"workflow": "score", "state": "blocked", "reason": "A_LATER_REASON",
+		"stale_reference": map[string]any{"kind": "a_later_kind", "name": "triage"}}
+	page := map[string]any{"items": []any{status}}
+	g.reply("GET activations/score", 200, status)
+	g.reply("GET releases/current/score", 200, status)
+	g.reply("GET health/score", 200, status)
+	g.reply("POST activations/search", 200, page)
+	g.reply("POST releases/search", 200, page)
+	for tool, want := range map[string]map[string]any{
+		"workflow_status": status, "workflow_current_release": status, "workflow_health": status,
+		"workflow_list_status": page, "workflow_list_reviews": page,
+	} {
+		args := map[string]any{}
+		if _, one := want["workflow"]; one {
+			args["workflow"] = "score"
+		}
+		res, out := run(t, tool, args)
+		require.False(t, res.IsError, "%s: %s", tool, text(res))
+		assert.Equal(t, want, out, tool)
+	}
+}
+
 func TestArgumentErrorsNeverReachTheGateway(t *testing.T) {
 	g := newGateway(t)
 	start := func(extra map[string]any) map[string]any {
