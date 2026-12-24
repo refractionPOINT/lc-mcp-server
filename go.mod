@@ -15,7 +15,7 @@ require (
 	github.com/mark3labs/mcp-go v1.4.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/redis/go-redis/v9 v9.17.2
-	github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261223224940-03089e41e2e1
+	github.com/refractionPOINT/go-limacharlie/limacharlie v0.2.3-0.20261224003750-a9283f86f7d3
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
