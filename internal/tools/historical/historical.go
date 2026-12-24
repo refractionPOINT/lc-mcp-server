@@ -538,7 +538,7 @@ func RegisterGetHistoricDetections() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_detections",
-			mcp.WithDescription("Get historic detections for the organization between two epoch timestamps. Returns {detections, count}; a result cut short by the default row limit or the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest."),
+			mcp.WithDescription("Get historic detections for the organization between two epoch timestamps. Returns {detections, count}; a result cut short by the default row limit or the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. So does the result of a search that took too long (truncated_reason 'time_limit'): it is incomplete, even when it is empty, and its note says which part of the time range was searched and what to search next."),
 			mcp.WithNumber("start",
 				mcp.Required(),
 				mcp.Description("Start timestamp in Unix epoch SECONDS (not milliseconds - millisecond values are rejected)")),
@@ -611,12 +611,14 @@ func RegisterGetHistoricDetections() {
 
 			// Fetch detections page by page, and stop at the row limit or the
 			// result size cap.
-			detects, stopped, err := tools.CollectRecords[lc.Detect](ctx, rowLimit.Rows, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
-				req.Cursor = cursor
-				return org.HistoricalDetectionsLimited(ctx, req, limits)
-			})
+			found, err := searchDetections(ctx, req, rowLimit.Rows, org.HistoricalDetectionsLimited)
 			if err != nil {
 				return tools.ErrorResultf("failed to get historical detections: %v", err), nil
+			}
+			detects := found.rows
+			if found.tooLong && detects.Len() == 0 {
+				tools.LogTimeLimit(ctx, detects)
+				return tools.ErrorResult(found.noAnswer(req)), nil
 			}
 
 			result := map[string]interface{}{
@@ -624,7 +626,7 @@ func RegisterGetHistoricDetections() {
 				"count":      detects.Len(),
 			}
 			// The caller's own limit reached adds nothing, as before.
-			reason := stopped
+			reason := found.stopped
 			if reason == tools.StoppedAtLimit {
 				reason = ""
 				if rowLimit.Default {
@@ -633,6 +635,13 @@ func RegisterGetHistoricDetections() {
 				}
 			}
 			tools.SetTruncation(result, reason, detects.Len(), "narrow the time range, or filter by sid or cat")
+			// A search cut for its rows has what was asked for: the newest ones.
+			if note := found.note(req); note != "" && found.stopped == "" {
+				tools.LogTimeLimit(ctx, detects)
+				result["has_more"] = true
+				result["truncated_reason"] = tools.TruncatedTimeLimit
+				result["note"] = note
+			}
 
 			return tools.SuccessResult(result), nil
 		},

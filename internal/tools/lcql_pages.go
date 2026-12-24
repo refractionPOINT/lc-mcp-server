@@ -37,10 +37,10 @@ type lcqlDeadlineKey struct{}
 // WithLCQLDeadline, as opposed to a caller who left.
 var errLCQLDeadline = errors.New("the LCQL time limit was reached")
 
-// WithLCQLDeadline makes the LCQL tools called with ctx stop their search at
-// deadline and answer with what they have. A server that cuts requests off sets it,
-// early enough for the answer to be sent. When ctx already has one, the earlier
-// applies.
+// WithLCQLDeadline makes the LCQL tools and get_historic_detections, called with ctx,
+// stop their search at deadline and answer with what they have. A server that cuts
+// requests off sets it, early enough for the answer to be sent. When ctx already has
+// one, the earlier applies.
 func WithLCQLDeadline(ctx context.Context, deadline time.Time) context.Context {
 	if set, ok := ctx.Value(lcqlDeadlineKey{}).(time.Time); ok && set.Before(deadline) {
 		return ctx
@@ -48,7 +48,7 @@ func WithLCQLDeadline(ctx context.Context, deadline time.Time) context.Context {
 	return context.WithValue(ctx, lcqlDeadlineKey{}, deadline)
 }
 
-// LCQLSearchContext is the context for every request of one LCQL search: ctx, ended
+// LCQLSearchContext is the context for every request of one search: ctx, ended
 // at the deadline of WithLCQLDeadline when there is one.
 func LCQLSearchContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Value(lcqlDeadlineKey{}).(time.Time); ok {

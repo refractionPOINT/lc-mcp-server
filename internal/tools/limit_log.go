@@ -24,7 +24,7 @@ const (
 	limitDownloadBytes = "download_bytes"    // MaxInlineDownloadBytes
 	limitExportBytes   = "export_bytes"      // a CSV export; 0 when the caller chose the size
 	limitMemory        = "memory"            // no room in time to decode a large answer
-	limitTime          = "time"              // the deadline of WithLCQLDeadline
+	limitTime          = "time"              // the time a search took: see TruncatedTimeLimit
 )
 
 // limitValues are the values this server sets for each limit. Only these are
@@ -89,6 +89,11 @@ func logCut(ctx context.Context, limit string, max int64, rows, bytes int) {
 // gives no limit. Only the tool knows whether the caller gave one.
 func LogDefaultRowLimit(ctx context.Context, rows *BoundedRows) {
 	logCut(ctx, limitDefaultRows, int64(rows.Len()), rows.Len(), rows.Bytes)
+}
+
+// LogTimeLimit is logCut for a search that was stopped for the time it took.
+func LogTimeLimit(ctx context.Context, rows *BoundedRows) {
+	logCut(ctx, limitTime, 0, rows.Len(), rows.Bytes)
 }
 
 // logRefused is logCut for an answer of which nothing is returned.
