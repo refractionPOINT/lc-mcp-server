@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
@@ -26,6 +27,8 @@ import (
 )
 
 const testOID = "11111111-1111-4111-8111-111111111111"
+
+const policyHive = lc.WorkflowPolicyHive
 
 var fakeAPI *testutil.FakeAPI
 
@@ -54,7 +57,8 @@ type gateway struct {
 	denied map[string]bool
 	// afterGet runs (under the lock) once a hive record has been read, to change it before the caller writes.
 	afterGet func(key string)
-	// answerWrite, when set, may answer a data write itself: applied says whether the record still changes.
+	// answerWrite, when set, may answer a data write itself: applied says whether the record still changes. A status of 0,
+	// here and in routes, drops the connection without an answer.
 	answerWrite func(hiveWrite) (status int, body any, applied bool)
 }
 
@@ -81,6 +85,9 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	send := func(status int, v any) {
+		if status == 0 {
+			panic(http.ErrAbortHandler) // drop the connection
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
@@ -182,7 +189,13 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		} else if exists {
 			usr = rec["usr_mtd"].(map[string]any)
 		}
-		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": "etag-" + strconv.Itoa(len(g.writes)), "write_version": "v-" + strconv.Itoa(len(g.writes))}}
+		etag, version := "etag-"+strconv.Itoa(len(g.writes)), "v-"+strconv.Itoa(len(g.writes))
+		g.records[key] = map[string]any{"data": wr.data, "usr_mtd": usr, "sys_mtd": map[string]any{"etag": etag, "write_version": version}}
+		if g.answerWrite == nil {
+			// The receipt of a guarded write.
+			answer = map[string]any{"etag": etag, "write_version": version, "record_id": map[string]any{
+				"hive": map[string]any{"name": parts[0], "partition": testOID}, "name": name, "guid": sourceOID}}
+		}
 		send(status, answer)
 	default:
 		send(404, map[string]string{"error": "unexpected hive call " + r.Method + " " + path})

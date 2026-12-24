@@ -100,6 +100,11 @@ func failWrite(err error, check string) (*mcp.CallToolResult, error) {
 	if errors.As(err, &gw) && !gw.unknownOutcome() {
 		return fail(err)
 	}
+	return failUnknown(err, check)
+}
+
+// failUnknown reports a call that may have had its effect although nothing confirmed it.
+func failUnknown(err error, check string) (*mcp.CallToolResult, error) {
 	return tools.ErrorResult(err.Error() + ". The outcome is unknown: do not repeat the call blindly; " + check), nil
 }
 
