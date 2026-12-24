@@ -45,9 +45,9 @@ const (
 	TruncatedDefaultRowLimit = "default_row_limit"
 	// TruncatedMaxResultBytes: the rows reached MaxResultBytes.
 	TruncatedMaxResultBytes = "max_result_bytes"
-	// TruncatedTimeLimit: an LCQL search was stopped at its deadline (see
-	// WithLCQLDeadline). Unlike the others it is not a complete answer: the search
-	// did not get to all of the data.
+	// TruncatedTimeLimit: a search was stopped at its deadline (see
+	// WithLCQLDeadline), or the API gave it up. Unlike the others it is not a complete
+	// answer: the search did not get to all of the data.
 	TruncatedTimeLimit = "time_limit"
 )
 
