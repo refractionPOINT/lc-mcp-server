@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/stretchr/testify/assert"
@@ -146,6 +147,36 @@ func TestHistoryStoppedAtAnUnknownPlace(t *testing.T) {
 	assert.Contains(t, out["note"], "search a shorter time range")
 	assert.NotContains(t, out["note"], "To go on")
 	assert.NotContains(t, out["note"], "1970")
+}
+
+// A page that never comes ends the search while a client that waits 60 seconds is still
+// there, and after the API would have given the page up.
+func TestHistoryPageThatNeverComes(t *testing.T) {
+	assert.Greater(t, historyPageTime, 50*time.Second)
+	assert.LessOrEqual(t, historyPageTime, 55*time.Second)
+
+	defer func(limit time.Duration) { historyPageTime = limit }(historyPageTime)
+	historyPageTime = 50 * time.Millisecond
+	for _, rows := range []int{0, 1} {
+		pages := 0
+		search := HistorySearch{What: "event", Start: 1, End: 2, Time: func(json.RawMessage) int64 { return 0 },
+			Fetch: func(ctx context.Context, _ string, _ lc.PageLimits) (*lc.LimitedRecords, error) {
+				if pages++; pages <= rows {
+					return &lc.LimitedRecords{Records: []json.RawMessage{[]byte(`1`)}, NextCursor: "2"}, nil
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(10 * time.Second):
+					return nil, errors.New("the page had no time limit")
+				}
+			}}
+		found := CollectHistory[int64](t.Context(), search)
+		assert.NoError(t, found.Failure)
+		assert.Equal(t, TruncatedTimeLimit, found.Stopped)
+		assert.Equal(t, rows, found.Rows.Len())
+		assert.Equal(t, rows == 0, search.NoAnswer(found) != "")
+	}
 }
 
 func TestTookTooLong(t *testing.T) {

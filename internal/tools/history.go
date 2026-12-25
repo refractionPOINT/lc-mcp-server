@@ -33,6 +33,12 @@ func TookTooLong(ctx context.Context, err error) bool {
 	return errors.As(err, &refused) && refused.StatusCode() == http.StatusBadRequest && strings.Contains(refused.Error(), searchGaveUp)
 }
 
+// historyPageTime bounds one page of CollectHistory. It is above the 50 seconds after
+// which the API gives a page up. Some MCP clients give up on a call after 60 seconds: a
+// search whose first page does not come ends before that, with an answer that says so.
+// Only tests change it.
+var historyPageTime = 55 * time.Second
+
 // HistorySearch is a search for the records of a time range, as a tool that returns
 // them page by page makes it.
 type HistorySearch struct {
@@ -74,7 +80,9 @@ func CollectHistory[T any](ctx context.Context, s HistorySearch) HistoryRecords 
 	defer cancel()
 	var found HistoryRecords
 	found.Rows, found.Stopped, found.Failure = CollectRecords[T](ctx, s.Limit, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
-		page, err := s.Fetch(ctx, cursor, limits)
+		pageCtx, cancel := context.WithTimeout(ctx, historyPageTime)
+		defer cancel()
+		page, err := s.Fetch(pageCtx, cursor, limits)
 		if err != nil {
 			return nil, err
 		}
