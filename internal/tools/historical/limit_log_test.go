@@ -155,7 +155,7 @@ func TestLimitedAnswersAreLogged(t *testing.T) {
 		"no room":                          {tool: "get_event_by_atom", args: atom, api: page("event", record, 1<<20), noRoom: true, outcome: "busy", limit: "memory"},
 		"no room, through lc_call_tool":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": "get_event_by_atom", "parameters": atom}, api: page("event", record, 1<<20), noRoom: true, outcome: "busy", limit: "memory", logged: "get_event_by_atom"},
 		"no room for one rule namespace":   {tool: "get_detection_rules", args: map[string]interface{}{}, api: rules(1 << 20), noRoom: true, outcome: "partial", limit: "memory"},
-		"no room for an event":             {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(`{"event":"`+secret+strings.Repeat("e", 1<<20)+`"}`, 0), noRoom: true, outcome: "partial", limit: "memory"},
+		"no room for an event":             {tool: "get_historic_events", args: window(map[string]interface{}{"sid": sid}), api: compressed(`{"event":"`+secret+strings.Repeat("e", 1<<20)+`"}`, 0), noRoom: true, outcome: "busy", limit: "memory"},
 		"a limit made up by the caller":    {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": largebody.TooLargeError{Limit: largebody.MaxBytes}.Error(), "parameters": map[string]interface{}{}}, api: page("event", record, 0), fails: true},
 		"a name that says busy":            {tool: "lc_call_tool", args: map[string]interface{}{"tool_name": largebody.ErrBusy.Error(), "parameters": map[string]interface{}{}}, api: page("event", record, 0), fails: true},
 		"a limit in another case":          {tool: "cloudsec_export_csv", args: map[string]interface{}{"dataset": strings.ToUpper(madeUp)}, api: export(0), fails: true},

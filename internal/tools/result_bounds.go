@@ -37,8 +37,8 @@ const maxPageBytes = 2 * MaxResultBytes
 // "truncated_reason" with the reason, "has_more": true and a "note".
 //
 // These are deliberate, complete answers to a bounded question. They are not
-// the "truncated": true that get_historic_events sets when a page failed and
-// its events are a partial result.
+// the "truncated": true that get_historic_events and list_audit_logs set when a
+// page failed and their events are a partial result.
 const (
 	// TruncatedDefaultRowLimit: the caller gave no limit and DefaultRowLimit
 	// was reached.

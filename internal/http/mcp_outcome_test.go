@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
 	"github.com/stretchr/testify/assert"
@@ -53,8 +54,11 @@ func assertCompletion(t *testing.T, b *bytes.Buffer, tool, class string) {
 	assert.Equal(t, tool, entry["tool"])
 	assert.Equal(t, class, entry["error_class"])
 	wantOutcome, wantLevel := "error", "WARN"
-	if class == "none" {
+	switch class {
+	case "none":
 		wantOutcome, wantLevel = "success", "INFO"
+	case "time_limit", "page_failed":
+		wantOutcome, wantLevel = "partial", "INFO"
 	}
 	assert.Equal(t, wantOutcome, entry["outcome"])
 	assert.Equal(t, wantLevel, entry["level"])
@@ -112,6 +116,57 @@ func TestHTTPToolOutcomeCompletion(t *testing.T) {
 				assert.Equal(t, 1, runs)
 				assertCompletion(t, logs, outcomeTool, tc.class)
 				assert.NotContains(t, logs.String(), outcomePrivate, "no prompt, answer or raw error may enter handler logs")
+			})
+		}
+	}
+}
+
+// An answer that lacks what a search did not get to, or what a failed page held, is not
+// logged as a success, also when another tool ran the one that says so.
+func TestHTTPToolOutcomeOfAnIncompleteAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		class  string
+		second error // what the second page fails with
+		none   bool  // the first page has no record
+	}{
+		"every page":              {class: "none"},
+		"stopped for its time":    {class: "time_limit", second: context.DeadlineExceeded},
+		"a page failed":           {class: "page_failed", second: errors.New(outcomePrivate)},
+		"stopped without records": {class: "tool_error", second: context.DeadlineExceeded, none: true},
+		"failed without records":  {class: "tool_error", second: errors.New(outcomePrivate), none: true},
+	} {
+		for _, tool := range []string{outcomeTool, "lc_call_tool"} {
+			t.Run(name+"/"+tool, func(t *testing.T) {
+				s := newProtocolTestServer(t)
+				logs := captureOutcomeLogs(s)
+				registerOutcomeTool(t, false, func(ctx context.Context, _ map[string]interface{}) (*mcp.CallToolResult, error) {
+					search := tools.HistorySearch{What: "event", Start: 1, End: 2, Time: func(json.RawMessage) int64 { return 0 },
+						Fetch: func(_ context.Context, cursor string, _ lc.PageLimits) (*lc.LimitedRecords, error) {
+							switch {
+							case cursor != "":
+								return &lc.LimitedRecords{}, tc.second
+							case tc.none:
+								return &lc.LimitedRecords{NextCursor: "2"}, nil
+							}
+							return &lc.LimitedRecords{Records: []json.RawMessage{[]byte(`{}`)}, NextCursor: "2"}, nil
+						}}
+					found := tools.CollectHistory[lc.Dict](ctx, search)
+					if failed := search.NoAnswer(found); failed != "" {
+						return tools.ErrorResult(failed), nil
+					}
+					out := map[string]interface{}{"events": found.Rows.Rows}
+					search.SetIncomplete(ctx, out, found)
+					return tools.SuccessResult(out), nil
+				})
+				args := map[string]any{}
+				if tool != outcomeTool {
+					args = map[string]any{"tool_name": outcomeTool, "parameters": args}
+				}
+				headers := credHeaders()
+				headers["X-MCP-Tools"] = outcomeTool + "," + tool
+				resp := postJSON(t, s, "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}}, headers)
+				require.Equal(t, http.StatusOK, resp.Status)
+				assertCompletion(t, logs, tool, tc.class)
 			})
 		}
 	}

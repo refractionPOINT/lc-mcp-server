@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -494,15 +492,6 @@ func TestDetectionSearchOfAShortPartStopped(t *testing.T) {
 	assert.NotContains(t, note, "To go on")
 	assert.Contains(t, note, "search a shorter time range")
 	assert.NotContains(t, note, "give a sid", "it has one")
-}
-
-func TestTookTooLong(t *testing.T) {
-	ctx := context.Background()
-	timedOut := func(op string) error {
-		return &url.Error{Op: "Get", URL: "x", Err: &net.OpError{Op: op, Net: "tcp", Err: context.DeadlineExceeded}}
-	}
-	assert.False(t, tookTooLong(ctx, timedOut("dial")), "the API cannot be reached")
-	assert.True(t, tookTooLong(ctx, timedOut("read")))
 }
 
 // The time-out is what the caller has to know, whatever happens to the smaller search.

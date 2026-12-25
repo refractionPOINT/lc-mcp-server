@@ -1,14 +1,17 @@
 package forensics
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
@@ -193,4 +196,84 @@ func TestHistoricEventsCapOnAPagesLastEvent(t *testing.T) {
 	assert.Equal(t, tools.TruncatedMaxResultBytes, out["truncated_reason"])
 	assert.NotContains(t, out, "truncated", "the cap came first; a later page's failure is not this result's")
 	assert.NotContains(t, out, "error")
+}
+
+const timeLimitLine = `"tool":"get_historic_events","outcome":"cut","limit":"time","limit_value":0,"returned_rows":%d,`
+
+// The API gives a page up with this answer when it reads 50 seconds without a match.
+const eventsGaveUp = `{"error":"timeout: events query hard deadline reached"}`
+
+func TestHistoricEventsThatTakeTooLong(t *testing.T) {
+	const newest = 1700003000
+	// page answers with 2 events, the newest first, and names a next page.
+	page := func(w http.ResponseWriter) {
+		events := []map[string]any{}
+		for i := range 2 {
+			events = append(events, map[string]any{"routing": map[string]any{"event_id": strconv.Itoa(i), "event_time": int64(newest-i*60) * 1000}})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": testutil.Compressed(events), "next_cursor": "p2"})
+	}
+	gaveUp := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(eventsGaveUp))
+	}
+	neverComes := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for name, slow := range map[string]http.HandlerFunc{"the API gives a page up": gaveUp, "a page never comes": neverComes} {
+		call := func(t *testing.T, handler http.HandlerFunc) (*mcp.CallToolResult, string, string) {
+			fakeAPI.Handle(t, handler)
+			logs := &bytes.Buffer{}
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			ctx := tools.WithLCQLDeadline(fakeAPI.Context(t, auth.AuthModeUIDOAuth, eventsTestOID), time.Now().Add(500*time.Millisecond))
+			res, err := tools.CallTool(ctx, "get_historic_events", map[string]interface{}{"sid": eventsTestSID, "start": float64(1699990000), "end": float64(1700003600)})
+			require.NoError(t, err)
+			return res, res.Content[0].(mcp.TextContent).Text, logs.String()
+		}
+		t.Run(name+" after another", func(t *testing.T) {
+			res, text, logs := call(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("cursor") == "-" {
+					page(w)
+					return
+				}
+				slow(w, r)
+			})
+			require.False(t, res.IsError, text)
+			var out map[string]any
+			require.NoError(t, json.Unmarshal([]byte(text), &out))
+			assert.Equal(t, float64(2), out["count"])
+			assert.Equal(t, true, out["has_more"])
+			assert.Equal(t, tools.TruncatedTimeLimit, out["truncated_reason"])
+			assert.NotContains(t, out, "truncated", "no page failed")
+			assert.NotContains(t, out, "error")
+			assert.Contains(t, out["note"], "All it had found by then is returned (2 events)")
+			assert.Contains(t, out["note"], "It goes back in time from the end of the range, and had got to about 2023-11-14T23:03:20Z (1700003000).")
+			assert.Contains(t, out["note"], "search with start 1700001970 and end 1700003300 ")
+			assert.Equal(t, 1, strings.Count(logs, fmt.Sprintf(timeLimitLine, 2)), logs)
+			assert.Len(t, fakeAPI.Requests(), 2, "the page is requested once")
+		})
+		t.Run(name+" with nothing before it", func(t *testing.T) {
+			res, text, logs := call(t, slow)
+			assert.True(t, res.IsError, "an empty result would read as no such event")
+			assert.Contains(t, text, "The search did not finish")
+			assert.Contains(t, text, "does not mean that nothing matches")
+			assert.Contains(t, text, "search a shorter time range")
+			assert.NotContains(t, text, "http")
+			assert.Equal(t, 1, strings.Count(logs, fmt.Sprintf(timeLimitLine, 0)), logs)
+			assert.Len(t, fakeAPI.Requests(), 1)
+		})
+	}
+}
+
+// With no event to return, a refused request is an error and not an empty result.
+func TestHistoricEventsRefused(t *testing.T) {
+	fakeAPI.Handle(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"sid not found in oid"}`))
+	})
+	res, err := tools.CallTool(fakeAPI.Context(t, auth.AuthModeUIDOAuth, eventsTestOID), "get_historic_events",
+		map[string]interface{}{"sid": eventsTestSID, "start": float64(1), "end": float64(2)})
+	require.NoError(t, err)
+	assert.True(t, res.IsError)
+	assert.Equal(t, `failed to get events: api error: 400 Bad Request: {"error":"sid not found in oid"}`, res.Content[0].(mcp.TextContent).Text)
 }

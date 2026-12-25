@@ -39,8 +39,8 @@ const (
 	// that cuts a request off after as long.
 	requestTimeout = 10 * time.Minute
 
-	// lcqlTimeLimit is when, after a call arrives, an LCQL tool or
-	// get_historic_detections stops its search and answers with what it has. The
+	// lcqlTimeLimit is when, after a call arrives, an LCQL tool or a tool that reads
+	// history page by page stops its search and answers with what it has. The
 	// Search API gives up on an aggregation after 9 minutes, with an error of its own
 	// that says so: the limit is above that, for a search about to end to end by
 	// itself. The 40 seconds left are to cancel the search (up to 5 seconds) and to

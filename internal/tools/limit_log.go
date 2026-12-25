@@ -64,6 +64,34 @@ type metLimit struct {
 	value int64
 }
 
+// Why an answer that is not an error lacks some of what was asked for, other than by
+// a limit on its size.
+const (
+	IncompleteTimeLimit  = "time_limit"  // the search was stopped for the time it took
+	IncompletePageFailed = "page_failed" // a page after the first failed
+)
+
+type incompleteKey struct{}
+
+// WithIncomplete is for a server that logs what became of each call. After a tool ran
+// with the context returned, incomplete says why its answer is incomplete, or "" when no
+// tool said that it is.
+func WithIncomplete(ctx context.Context) (_ context.Context, incomplete func() string) {
+	why := &atomic.Pointer[string]{}
+	return context.WithValue(ctx, incompleteKey{}, why), func() string {
+		if reason := why.Load(); reason != nil {
+			return *reason
+		}
+		return ""
+	}
+}
+
+func noteIncomplete(ctx context.Context, reason string) {
+	if why, ok := ctx.Value(incompleteKey{}).(*atomic.Pointer[string]); ok {
+		why.CompareAndSwap(nil, &reason)
+	}
+}
+
 type invocationKey struct{}
 
 // withInvocation records which tool ctx serves.
@@ -107,6 +135,9 @@ const rowsUnknown = -1
 
 // logLimited writes one line for each answer, whatever the number of limits it met.
 func logLimited(ctx context.Context, outcome string, met metLimit, rows, bytes int) {
+	if met.name == limitTime {
+		noteIncomplete(ctx, IncompleteTimeLimit)
+	}
 	tool := ""
 	if inv := invocationFrom(ctx); inv != nil {
 		if inv.logged.Swap(true) {

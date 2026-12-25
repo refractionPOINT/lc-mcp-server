@@ -98,6 +98,54 @@ func TestListAuditLogsBounds(t *testing.T) {
 	}
 }
 
+// What was read before a page that did not end well is returned, with what became of the
+// rest.
+func TestListAuditLogsIncomplete(t *testing.T) {
+	first := `{"events":[{"id":1,"time":1700000500000},{"id":2,"time":1700000600000}],"next_cursor":"p2"}`
+	for name, c := range map[string]struct {
+		answer           string
+		timeLimit        bool
+		failedWithoutAny string
+	}{
+		"it took too long": {`{"error":"timeout: audit query hard deadline reached"}`, true, "The search did not finish"},
+		"it failed":        {`{"error":"something else"}`, false, `failed to get audit logs: api error: 400 Bad Request: {"error":"something else"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := true
+			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+				if rows && r.URL.Query().Get("cursor") == "-" {
+					_, _ = w.Write([]byte(first))
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(c.answer))
+			})
+			args := map[string]interface{}{"start": float64(1700000000), "end": float64(1700090000)}
+			out, _ := callAuditLogs(t, args, 1)
+			assert.Equal(t, float64(2), out[0]["count"])
+			if c.timeLimit {
+				assert.Equal(t, true, out[0]["has_more"])
+				assert.Equal(t, tools.TruncatedTimeLimit, out[0]["truncated_reason"])
+				assert.Contains(t, out[0]["note"], "All it had found by then is returned (2 audit logs)")
+				assert.Contains(t, out[0]["note"], "It goes forward in time from the start of the range, and had got to about 2023-11-14T22:23:20Z (1700000600).")
+				assert.Contains(t, out[0]["note"], "search with start 1700000300 and end 1700009270 ")
+				assert.NotContains(t, out[0], "truncated")
+			} else {
+				assert.Equal(t, true, out[0]["truncated"])
+				assert.Contains(t, out[0]["error"], "something else")
+				assert.NotContains(t, out[0], "truncated_reason")
+			}
+
+			rows = false
+			answers, failed, _ := fakeAPI.CallAtOnce(t, auditTestOID, 1, func(ctx context.Context) (*mcp.CallToolResult, error) {
+				return tools.CallTool(ctx, "list_audit_logs", args)
+			})
+			assert.True(t, failed[0])
+			assert.Contains(t, answers[0], c.failedWithoutAny)
+		})
+	}
+}
+
 // A tool that returns an answer as the API sent it, read whole by the SDK as most
 // are.
 func TestToolsThatReadWholeAnswersMemory(t *testing.T) {
