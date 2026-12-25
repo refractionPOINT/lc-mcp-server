@@ -25,7 +25,7 @@ const searchGaveUp = "query hard deadline reached"
 // who left is none of these, and neither is an API that cannot be reached, or a token
 // for it that did not come.
 func TookTooLong(ctx context.Context, err error) bool {
-	if errors.Is(err, errFailedAgain) {
+	if FailedAgain(err) {
 		return false
 	}
 	if ctx.Err() != nil {
@@ -43,15 +43,19 @@ func TookTooLong(ctx context.Context, err error) bool {
 	return errors.As(err, &refused) && refused.StatusCode() == http.StatusBadRequest && strings.Contains(refused.Error(), searchGaveUp)
 }
 
-// historyTime bounds a search of CollectHistory, and a page of HistoryPage. Some MCP clients give up on a call after
-// 60 seconds, and what was found is then lost: the search ends before that, with what it
-// has and how to go on. It is above the 50 seconds after which the API gives a page up.
-// Only tests change it.
+// historyTime bounds a search of CollectHistory, and a page of HistoryPage. Some MCP
+// clients give up on a call after 60 seconds, and what was found is then lost: the search
+// ends before that, with what it has and how to go on. It is above the 50 seconds after
+// which the API gives a page up. Only tests change it.
 var historyTime = 55 * time.Second
 
 // errFailedAgain is for a page whose request failed, and was made again with too little
 // time left for an answer. The search was not slow, and a shorter one is no help.
 var errFailedAgain = errors.New("a request for this data failed, and the next one had no answer in time")
+
+// FailedAgain is whether err is that of a page whose request failed, and was made again
+// with too little time left for an answer.
+func FailedAgain(err error) bool { return errors.Is(err, errFailedAgain) }
 
 // HistoryPage gets one page of history with fetch, for historyTime at most. The SDK makes
 // a request that failed again, up to four times: an API that is slow to fail would

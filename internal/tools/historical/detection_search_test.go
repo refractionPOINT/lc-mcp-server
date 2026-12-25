@@ -449,21 +449,39 @@ func TestDetectionSearchOfAnAPIThatIsSlowToFail(t *testing.T) {
 	})
 
 	var requests atomic.Int32
-	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+	failsThenHangs := func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) > 1 {
 			<-r.Context().Done()
 			return
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(300 * time.Millisecond)
 		w.WriteHeader(http.StatusInternalServerError)
+	}
+
+	t.Run("with nothing read", func(t *testing.T) {
+		requests.Store(0)
+		fakeAPI.Handle(t, failsThenHangs)
+		logs := captureLogs(t)
+
+		_, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), time.Now().Add(1500*time.Millisecond)), rangeEnd-10*day, rangeEnd, nil)
+
+		assert.Contains(t, failed, "failed to get historical detections: a request for this data failed")
+		assert.Equal(t, int32(2), requests.Load())
+		assert.NotContains(t, logs.String(), `"limit":"time"`)
 	})
-	logs := captureLogs(t)
 
-	_, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), time.Now().Add(time.Second)), rangeEnd-10*day, rangeEnd, nil)
+	t.Run("after a page, which is returned", func(t *testing.T) {
+		requests.Store(0)
+		api := &quietAPI{at: []int{rangeEnd - 60, rangeEnd - 120, rangeEnd - 180}, quiet: 20 * day, perPage: 2, slow: failsThenHangs, slowFrom: 2}
+		fakeAPI.Handle(t, api.ServeHTTP)
 
-	assert.Contains(t, failed, "failed to get historical detections: a request for this data failed")
-	assert.Equal(t, int32(2), requests.Load())
-	assert.NotContains(t, logs.String(), `"limit":"time"`)
+		out, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), time.Now().Add(1500*time.Millisecond)), rangeEnd-10*day, rangeEnd, nil)
+
+		require.Empty(t, failed)
+		assert.Equal(t, int32(2), requests.Load())
+		assert.Contains(t, out.Note, "All it had found by then is returned (2 detections)")
+		assert.Contains(t, out.Note, "To go on, search with start")
+	})
 }
 
 // Detections that do not say when they were made give no place to go on from.

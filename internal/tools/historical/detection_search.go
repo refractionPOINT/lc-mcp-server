@@ -115,7 +115,9 @@ func searchDetectionsOnce(ctx context.Context, req lc.HistoricalDetectionsReques
 		}
 		return page, nil
 	})
-	if err != nil && tools.TookTooLong(ctx, err) {
+	// What was read before a request that was made again and cut off is returned, with how
+	// to go on, as for a page that took too long.
+	if err != nil && (tools.TookTooLong(ctx, err) || found.rows.Len() > 0 && tools.FailedAgain(err)) {
 		found.tooLong, err = true, nil
 	}
 	return found, err
