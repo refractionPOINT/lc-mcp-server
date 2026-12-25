@@ -380,6 +380,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, call *mc
 	// Call the tool handler
 	s.logger.Info("Executing tool handler", "request_id", requestID, "tool", toolName)
 	toolStartTime := time.Now()
+	ctx, incomplete := tools.WithIncomplete(ctx)
 	result, err := tool.Invoke(ctx, arguments)
 	toolDuration := time.Since(toolStartTime)
 	if err != nil {
@@ -416,6 +417,8 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, call *mc
 	outcome, errorClass = "success", "none"
 	if result != nil && result.IsError {
 		outcome, errorClass = "error", "tool_error"
+	} else if why := incomplete(); why != "" {
+		outcome, errorClass = "partial", why
 	}
 }
 

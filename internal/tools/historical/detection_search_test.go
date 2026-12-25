@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -438,6 +437,53 @@ func TestDetectionSearchPageThatDoesNotCome(t *testing.T) {
 	assert.Contains(t, found.note(asked), "only the newest part of the time range was searched")
 }
 
+// The SDK makes a request that failed again, up to four times. An API that is slow to fail
+// does not hold the caller for all of them, and is not taken for a slow search: a search of
+// a part would fail as well.
+func TestDetectionSearchOfAnAPIThatIsSlowToFail(t *testing.T) {
+	_, _ = searchDetections(t.Context(), lc.HistoricalDetectionsRequest{Start: 1, End: 2}, 10, func(ctx context.Context, _ lc.HistoricalDetectionsRequest, _ lc.PageLimits) (*lc.LimitedRecords, error) {
+		deadline, ok := ctx.Deadline()
+		assert.True(t, ok, "a page has a time limit")
+		assert.LessOrEqual(t, time.Until(deadline), 55*time.Second)
+		return &lc.LimitedRecords{}, nil
+	})
+
+	var requests atomic.Int32
+	failsThenHangs := func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > 1 {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+
+	t.Run("with nothing read", func(t *testing.T) {
+		requests.Store(0)
+		fakeAPI.Handle(t, failsThenHangs)
+		logs := captureLogs(t)
+
+		_, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), time.Now().Add(1500*time.Millisecond)), rangeEnd-10*day, rangeEnd, nil)
+
+		assert.Contains(t, failed, "failed to get historical detections: a request for this data failed")
+		assert.Equal(t, int32(2), requests.Load())
+		assert.NotContains(t, logs.String(), `"limit":"time"`)
+	})
+
+	t.Run("after a page, which is returned", func(t *testing.T) {
+		requests.Store(0)
+		api := &quietAPI{at: []int{rangeEnd - 60, rangeEnd - 120, rangeEnd - 180}, quiet: 20 * day, perPage: 2, slow: failsThenHangs, slowFrom: 2}
+		fakeAPI.Handle(t, api.ServeHTTP)
+
+		out, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), time.Now().Add(1500*time.Millisecond)), rangeEnd-10*day, rangeEnd, nil)
+
+		require.Empty(t, failed)
+		assert.Equal(t, int32(2), requests.Load())
+		assert.Contains(t, out.Note, "All it had found by then is returned (2 detections)")
+		assert.Contains(t, out.Note, "To go on, search with start")
+	})
+}
+
 // Detections that do not say when they were made give no place to go on from.
 func TestDetectionSearchStoppedAtAnUnknownPlace(t *testing.T) {
 	asked := lc.HistoricalDetectionsRequest{Start: rangeEnd - 10*day, End: rangeEnd}
@@ -494,15 +540,6 @@ func TestDetectionSearchOfAShortPartStopped(t *testing.T) {
 	assert.NotContains(t, note, "To go on")
 	assert.Contains(t, note, "search a shorter time range")
 	assert.NotContains(t, note, "give a sid", "it has one")
-}
-
-func TestTookTooLong(t *testing.T) {
-	ctx := context.Background()
-	timedOut := func(op string) error {
-		return &url.Error{Op: "Get", URL: "x", Err: &net.OpError{Op: op, Net: "tcp", Err: context.DeadlineExceeded}}
-	}
-	assert.False(t, tookTooLong(ctx, timedOut("dial")), "the API cannot be reached")
-	assert.True(t, tookTooLong(ctx, timedOut("read")))
 }
 
 // The time-out is what the caller has to know, whatever happens to the smaller search.

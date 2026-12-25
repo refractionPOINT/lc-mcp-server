@@ -3,11 +3,7 @@ package historical
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"strings"
 	"time"
 
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -45,9 +41,6 @@ const (
 // 60 seconds: with the 25 seconds of the search before them, the smaller ones end by then.
 // Only tests change it.
 var smallerSearchTime = 15 * time.Second
-
-// searchGaveUp is in the error of a page that the API gave up on.
-const searchGaveUp = "query hard deadline reached"
 
 // fetchDetections gets one page of detections.
 type fetchDetections func(ctx context.Context, req lc.HistoricalDetectionsRequest, limits lc.PageLimits) (*lc.LimitedRecords, error)
@@ -113,7 +106,7 @@ func searchDetectionsOnce(ctx context.Context, req lc.HistoricalDetectionsReques
 	var err error
 	found.rows, found.stopped, err = tools.CollectRecords[lc.Detect](ctx, maxRows, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
 		req.Cursor = cursor
-		page, err := fetch(ctx, req, limits)
+		page, err := tools.HistoryPage(ctx, func(ctx context.Context) (*lc.LimitedRecords, error) { return fetch(ctx, req, limits) })
 		if err != nil {
 			return nil, err
 		}
@@ -122,25 +115,12 @@ func searchDetectionsOnce(ctx context.Context, req lc.HistoricalDetectionsReques
 		}
 		return page, nil
 	})
-	if err != nil && tookTooLong(ctx, err) {
+	// What was read before a request that was made again and cut off is returned, with how
+	// to go on, as for a page that took too long.
+	if err != nil && (tools.TookTooLong(ctx, err) || found.rows.Len() > 0 && tools.FailedAgain(err)) {
 		found.tooLong, err = true, nil
 	}
 	return found, err
-}
-
-// tookTooLong is whether a search that failed with err did so for the time it took: the
-// API gave up on it, a page did not come in time, or ctx reached its deadline. A caller
-// who left is none of these, and neither is an API that cannot be reached.
-func tookTooLong(ctx context.Context, err error) bool {
-	if ctx.Err() != nil {
-		return errors.Is(ctx.Err(), context.DeadlineExceeded)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		var network *net.OpError
-		return !errors.As(err, &network) || network.Op != "dial"
-	}
-	var refused lc.RESTError
-	return errors.As(err, &refused) && refused.StatusCode() == http.StatusBadRequest && strings.Contains(refused.Error(), searchGaveUp)
 }
 
 // smallerSearchStarts are the starts of the smaller searches to make, in order, for a
@@ -200,10 +180,10 @@ func countText(detections int) string {
 func (s detectionSearch) noAnswer(asked lc.HistoricalDetectionsRequest) string {
 	smaller := ""
 	if s.start > asked.Start {
-		smaller = fmt.Sprintf(" A search of only the newest part, from %s, did not finish either.", secondsText(s.start))
+		smaller = fmt.Sprintf(" A search of only the newest part, from %s, did not finish either.", tools.SecondsText(s.start))
 	}
 	if s.failure != nil {
-		smaller += fmt.Sprintf(" A search of only the newest part, from %s, failed: %v.", secondsText(s.failedStart), s.failure)
+		smaller += fmt.Sprintf(" A search of only the newest part, from %s, failed: %v.", tools.SecondsText(s.failedStart), s.failure)
 	}
 	return "The search did not finish: it took too long and was stopped. It had nothing to return by then, " +
 		"but it had not searched all of the data, so this does not mean that nothing matches." + smaller +
@@ -223,7 +203,7 @@ func (s detectionSearch) note(asked lc.HistoricalDetectionsRequest) string {
 		if s.reached == 0 || (start <= s.start && end >= s.end) { // nowhere, or no less than this search
 			return found + "To see the rest, " + searchLessTime(asked) + "."
 		}
-		return found + fmt.Sprintf("It goes back in time from the end of the range, and had got to about %s. ", secondsText(s.reached)) +
+		return found + fmt.Sprintf("It goes back in time from the end of the range, and had got to about %s. ", tools.SecondsText(s.reached)) +
 			goOn(asked, start, end)
 	case s.start > asked.Start:
 		length := min(s.end, int(time.Now().Unix())) - s.start
@@ -249,7 +229,7 @@ func (s detectionSearch) cutNote(asked lc.HistoricalDetectionsRequest) string {
 
 func (s detectionSearch) partSearched() string {
 	return fmt.Sprintf("only the newest part of the time range was searched, from %s to %s, because a search of all of it took too long. ",
-		secondsText(s.start), secondsText(s.end))
+		tools.SecondsText(s.start), tools.SecondsText(s.end))
 }
 
 // goOn tells the caller what to search next.
@@ -260,14 +240,6 @@ func goOn(asked lc.HistoricalDetectionsRequest, start, end int) string {
 	}
 	return fmt.Sprintf("To go on, search with start %d and end %d (%s to %s), then further back in the same way, one part at a time, and in longer parts when the answers are quick. "+
 		"End each part %d minutes after the start of the one before it, because a detection is found by when it was stored; one can come back twice, with the same detect_id. ",
-		start, end, timeText(start), timeText(end), overlap/60) + oneSensor +
+		start, end, tools.TimeText(start), tools.TimeText(end), overlap/60) + oneSensor +
 		"The same search again is not likely to get further. " + storedLate
-}
-
-func timeText(seconds int) string {
-	return time.Unix(int64(seconds), 0).UTC().Format(time.RFC3339)
-}
-
-func secondsText(seconds int) string {
-	return fmt.Sprintf("%s (%d)", timeText(seconds), seconds)
 }

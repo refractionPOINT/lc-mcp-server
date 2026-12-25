@@ -2,6 +2,7 @@ package forensics
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -565,6 +566,19 @@ func RegisterGetRegistryKeys() {
 	})
 }
 
+// eventTime is when an event was made, in milliseconds, or 0 when it does not say.
+func eventTime(event json.RawMessage) int64 {
+	var e struct {
+		Routing struct {
+			EventTime int64 `json:"event_time"`
+		} `json:"routing"`
+	}
+	if json.Unmarshal(event, &e) != nil {
+		return 0
+	}
+	return e.Routing.EventTime
+}
+
 // RegisterGetHistoricEvents registers the get_historic_events tool
 func RegisterGetHistoricEvents() {
 	tools.RegisterTool(&tools.ToolRegistration{
@@ -573,7 +587,7 @@ func RegisterGetHistoricEvents() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_events",
-			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; a result cut short by the limit, the default one included, or by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. If pagination fails partway through it returns truncated=true and error instead, and the events are a partial result."),
+			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; a result cut short by the limit, the default one included, or by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. So does the result of a search that took too long (truncated_reason 'time_limit'): it is incomplete, and its note says how far the search got and what to search next. If pagination fails partway through it returns truncated=true and error instead, and the events are a partial result."),
 			mcp.WithString("sid",
 				mcp.Required(),
 				mcp.Description("Sensor ID (UUID)")),
@@ -626,31 +640,31 @@ func RegisterGetHistoricEvents() {
 				req.EventType = eventType
 			}
 
-			// A page that fails leaves the events read before it as a partial
-			// result, not a complete one.
-			events, stopped, fetchErr := tools.CollectRecords[lc.Event](ctx, limit, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
-				req.Cursor = cursor
-				return org.HistoricEventsLimited(ctx, sid, req, limits)
-			})
+			search := tools.HistorySearch{
+				What: "event", Start: req.Start, End: req.End, NewestFirst: !req.IsForward, Time: eventTime, Limit: limit,
+				Fetch: func(ctx context.Context, cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
+					req.Cursor = cursor
+					return org.HistoricEventsLimited(ctx, sid, req, limits)
+				},
+			}
+			found := tools.CollectHistory[lc.Event](ctx, search)
+			if failed := search.NoAnswer(found); failed != "" {
+				return tools.ErrorResult(failed), nil
+			}
 
 			result := map[string]interface{}{
-				"events": events.Rows,
-				"count":  events.Len(),
+				"events": found.Rows.Rows,
+				"count":  found.Rows.Len(),
 			}
-			if stopped == tools.StoppedAtLimit && isDefault {
-				stopped = tools.TruncatedDefaultRowLimit
-				tools.LogDefaultRowLimit(ctx, events)
+			reason := found.Stopped
+			if reason == tools.StoppedAtLimit && isDefault {
+				reason = tools.TruncatedDefaultRowLimit
+				tools.LogDefaultRowLimit(ctx, found.Rows)
 			}
 			// A deliberate cut, not a failure: the events returned are complete
 			// up to here, so "truncated" (a failed page) stays unset.
-			tools.SetTruncation(result, stopped, events.Len(), "narrow the time range or filter by event_type")
-			if fetchErr != nil {
-				tools.NotePartError(ctx, fetchErr)
-				// Partial result: the events above are valid, the pagination
-				// stopped early. Callers must treat this as incomplete.
-				result["truncated"] = true
-				result["error"] = fetchErr.Error()
-			}
+			tools.SetTruncation(result, reason, found.Rows.Len(), "narrow the time range or filter by event_type")
+			search.SetIncomplete(ctx, result, found)
 
 			return tools.SuccessResult(result), nil
 		},
