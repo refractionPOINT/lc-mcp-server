@@ -126,7 +126,7 @@ func TestListAuditLogsIncomplete(t *testing.T) {
 			if c.timeLimit {
 				assert.Equal(t, true, out[0]["has_more"])
 				assert.Equal(t, tools.TruncatedTimeLimit, out[0]["truncated_reason"])
-				assert.Contains(t, out[0]["note"], "All it had found by then is returned (2 audit logs)")
+				assert.Contains(t, out[0]["note"], "What it had read by then is returned (2 audit logs)")
 				assert.Contains(t, out[0]["note"], "It goes forward in time from the start of the range, and had got to about 2023-11-14T22:23:20Z (1700000600).")
 				assert.Contains(t, out[0]["note"], "search with start 1700000300 and end 1700009270 ")
 				assert.NotContains(t, out[0], "truncated")

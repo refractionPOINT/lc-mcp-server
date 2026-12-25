@@ -246,7 +246,7 @@ func TestHistoricEventsThatTakeTooLong(t *testing.T) {
 			assert.Equal(t, tools.TruncatedTimeLimit, out["truncated_reason"])
 			assert.NotContains(t, out, "truncated", "no page failed")
 			assert.NotContains(t, out, "error")
-			assert.Contains(t, out["note"], "All it had found by then is returned (2 events)")
+			assert.Contains(t, out["note"], "What it had read by then is returned (2 events)")
 			assert.Contains(t, out["note"], "It goes back in time from the end of the range, and had got to about 2023-11-14T23:03:20Z (1700003000).")
 			assert.Contains(t, out["note"], "search with start 1700001970 and end 1700003300 ")
 			assert.Equal(t, 1, strings.Count(logs, fmt.Sprintf(timeLimitLine, 2)), logs)
