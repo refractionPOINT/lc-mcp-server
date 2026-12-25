@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -434,6 +435,35 @@ func TestDetectionSearchPageThatDoesNotCome(t *testing.T) {
 	assert.Equal(t, []int{rangeEnd - 10*day, rangeEnd - day}, starts)
 	assert.Equal(t, 1, found.rows.Len())
 	assert.Contains(t, found.note(asked), "only the newest part of the time range was searched")
+}
+
+// The SDK makes a request that failed again, up to four times. An API that is slow to fail
+// does not hold the caller for all of them, and is not taken for a slow search: a search of
+// a part would fail as well.
+func TestDetectionSearchOfAnAPIThatIsSlowToFail(t *testing.T) {
+	_, _ = searchDetections(t.Context(), lc.HistoricalDetectionsRequest{Start: 1, End: 2}, 10, func(ctx context.Context, _ lc.HistoricalDetectionsRequest, _ lc.PageLimits) (*lc.LimitedRecords, error) {
+		deadline, ok := ctx.Deadline()
+		assert.True(t, ok, "a page has a time limit")
+		assert.LessOrEqual(t, time.Until(deadline), 55*time.Second)
+		return &lc.LimitedRecords{}, nil
+	})
+
+	var requests atomic.Int32
+	fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > 1 {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	logs := captureLogs(t)
+
+	_, failed := searchFor(t, tools.WithLCQLDeadline(detectionsContext(t), time.Now().Add(time.Second)), rangeEnd-10*day, rangeEnd, nil)
+
+	assert.Contains(t, failed, "failed to get historical detections: a request for this data failed")
+	assert.Equal(t, int32(2), requests.Load())
+	assert.NotContains(t, logs.String(), `"limit":"time"`)
 }
 
 // Detections that do not say when they were made give no place to go on from.

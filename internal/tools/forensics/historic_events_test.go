@@ -225,7 +225,7 @@ func TestHistoricEventsThatTakeTooLong(t *testing.T) {
 			previous := slog.Default()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
 			t.Cleanup(func() { slog.SetDefault(previous) })
-			ctx := tools.WithLCQLDeadline(fakeAPI.Context(t, auth.AuthModeUIDOAuth, eventsTestOID), time.Now().Add(500*time.Millisecond))
+			ctx := tools.WithLCQLDeadline(fakeAPI.Context(t, auth.AuthModeUIDOAuth, eventsTestOID), time.Now().Add(2*time.Second))
 			res, err := tools.CallTool(ctx, "get_historic_events", map[string]interface{}{"sid": eventsTestSID, "start": float64(1699990000), "end": float64(1700003600)})
 			require.NoError(t, err)
 			return res, res.Content[0].(mcp.TextContent).Text, logs.String()

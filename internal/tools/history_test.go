@@ -168,22 +168,23 @@ func TestHistorySearchEndsInTime(t *testing.T) {
 	assert.Greater(t, historyTime, 50*time.Second)
 	assert.LessOrEqual(t, historyTime, 55*time.Second)
 
-	shortHistoryTime(t, 300*time.Millisecond)
+	shortHistoryTime(t, time.Second)
 	for name, c := range map[string]struct {
-		quick     int // pages that come, each after a tenth of the time
-		slowAfter bool
-		moving    bool
+		quick  int // pages that come
+		each   time.Duration
+		moving bool
 	}{
-		"the first page never comes":    {0, true, false},
-		"the second page never comes":   {1, true, false},
-		"many pages, each well in time": {1000, false, true},
+		"the first page never comes":    {0, 0, false},
+		"the second page never comes":   {1, 50 * time.Millisecond, false},
+		"many pages, each well in time": {1000, 50 * time.Millisecond, true},
+		"a slow page before the cut":    {1000, 700 * time.Millisecond, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pages := 0
 			search := HistorySearch{What: "event", Start: historyEnd - historyDay, End: historyEnd, NewestFirst: true,
 				Time: func(json.RawMessage) int64 { return int64(historyEnd-pages*historyHour) * 1000 },
 				Fetch: func(ctx context.Context, _ string, _ lc.PageLimits) (*lc.LimitedRecords, error) {
-					wait := 30 * time.Millisecond
+					wait := c.each
 					if pages >= c.quick {
 						wait = 10 * time.Second
 					}
@@ -236,7 +237,7 @@ func TestHistoryStoppedInsideAPage(t *testing.T) {
 
 // A service that fails is not a slow search: a shorter time range is no help.
 func TestHistoryOfAFailingService(t *testing.T) {
-	shortHistoryTime(t, 300*time.Millisecond)
+	shortHistoryTime(t, 1500*time.Millisecond)
 	const retried = "a request for this data failed"
 	for name, c := range map[string]struct {
 		failures int           // requests that fail before the one that never ends
@@ -245,7 +246,7 @@ func TestHistoryOfAFailingService(t *testing.T) {
 	}{
 		"it never answers":                  {0, 0, false},
 		"it fails at once, then is slow":    {1, 0, false},
-		"it fails late, and is asked again": {1, 100 * time.Millisecond, true},
+		"it fails late, and is asked again": {1, 600 * time.Millisecond, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var requests atomic.Int32

@@ -106,7 +106,7 @@ func searchDetectionsOnce(ctx context.Context, req lc.HistoricalDetectionsReques
 	var err error
 	found.rows, found.stopped, err = tools.CollectRecords[lc.Detect](ctx, maxRows, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
 		req.Cursor = cursor
-		page, err := fetch(ctx, req, limits)
+		page, err := tools.HistoryPage(ctx, func(ctx context.Context) (*lc.LimitedRecords, error) { return fetch(ctx, req, limits) })
 		if err != nil {
 			return nil, err
 		}

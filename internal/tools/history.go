@@ -25,6 +25,9 @@ const searchGaveUp = "query hard deadline reached"
 // who left is none of these, and neither is an API that cannot be reached, or a token
 // for it that did not come.
 func TookTooLong(ctx context.Context, err error) bool {
+	if errors.Is(err, errFailedAgain) {
+		return false
+	}
 	if ctx.Err() != nil {
 		return errors.Is(ctx.Err(), context.DeadlineExceeded)
 	}
@@ -40,7 +43,7 @@ func TookTooLong(ctx context.Context, err error) bool {
 	return errors.As(err, &refused) && refused.StatusCode() == http.StatusBadRequest && strings.Contains(refused.Error(), searchGaveUp)
 }
 
-// historyTime bounds a search of CollectHistory. Some MCP clients give up on a call after
+// historyTime bounds a search of CollectHistory, and a page of HistoryPage. Some MCP clients give up on a call after
 // 60 seconds, and what was found is then lost: the search ends before that, with what it
 // has and how to go on. It is above the 50 seconds after which the API gives a page up.
 // Only tests change it.
@@ -49,6 +52,22 @@ var historyTime = 55 * time.Second
 // errFailedAgain is for a page whose request failed, and was made again with too little
 // time left for an answer. The search was not slow, and a shorter one is no help.
 var errFailedAgain = errors.New("a request for this data failed, and the next one had no answer in time")
+
+// HistoryPage gets one page of history with fetch, for historyTime at most. The SDK makes
+// a request that failed again, up to four times: an API that is slow to fail would
+// otherwise hold the caller for minutes. The error then says that it failed, and not only
+// that the time ran out.
+func HistoryPage(ctx context.Context, fetch func(ctx context.Context) (*lc.LimitedRecords, error)) (*lc.LimitedRecords, error) {
+	ctx, cancel := context.WithTimeout(ctx, historyTime)
+	defer cancel()
+	begun := time.Now()
+	var asked time.Time // when the last request was made
+	page, err := fetch(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) { asked = time.Now() }}))
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && asked.Sub(begun) > time.Since(begun)/10 {
+		return nil, errFailedAgain // it was not the first request for this page
+	}
+	return page, err
+}
 
 // HistorySearch is a search for the records of a time range, as a tool that returns
 // them page by page makes it.
@@ -79,8 +98,8 @@ type HistoryRecords struct {
 	// a search that goes back in time, an older one can come from a sensor that was
 	// offline, and be far from the place reached.
 	Reached int64
-	// moving is true when the time ran out between pages that came well in time. The
-	// rest is then only more of the same, and not a part that takes too long.
+	// moving is true when the time ran out and no page had taken much of it. The rest is
+	// then only more of the same, and not a part that takes too long.
 	moving bool
 	// Failure is why a page failed, when that was not for the time it took. Rows are
 	// then those of the pages before it.
@@ -94,25 +113,18 @@ func CollectHistory[T any](ctx context.Context, s HistorySearch) HistoryRecords 
 	defer cancel()
 	ctx, cancelTime := context.WithTimeout(ctx, historyTime)
 	defer cancelTime()
-	var asked time.Time // when the last request was made
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) { asked = time.Now() }})
 
 	var found HistoryRecords
-	begun, newest := time.Now(), int64(0)
+	begun, newest, slowest := time.Now(), int64(0), time.Duration(0)
 	found.Rows, found.Stopped, found.Failure = CollectRecords[T](ctx, s.Limit, func(cursor string, limits lc.PageLimits) (*lc.LimitedRecords, error) {
 		if newest > 0 { // the page before this one was kept whole
 			found.Reached = newest / 1000
 		}
 		pageBegun := time.Now()
-		page, err := s.Fetch(ctx, cursor, limits)
+		page, err := HistoryPage(ctx, func(ctx context.Context) (*lc.LimitedRecords, error) { return s.Fetch(ctx, cursor, limits) })
+		slowest = max(slowest, time.Since(pageBegun))
 		if err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				took := time.Since(pageBegun)
-				if asked.Sub(pageBegun) > took/10 { // not the first request for this page
-					return nil, errFailedAgain
-				}
-				found.moving = took < time.Since(begun)/2
-			}
+			found.moving = ctx.Err() != nil && slowest < time.Since(begun)/4
 			return nil, err
 		}
 		newest = 0
@@ -121,7 +133,7 @@ func CollectHistory[T any](ctx context.Context, s HistorySearch) HistoryRecords 
 		}
 		return page, nil
 	})
-	if found.Failure != nil && !errors.Is(found.Failure, errFailedAgain) && TookTooLong(ctx, found.Failure) {
+	if found.Failure != nil && TookTooLong(ctx, found.Failure) {
 		found.Stopped, found.Failure = TruncatedTimeLimit, nil
 		LogTimeLimit(ctx, found.Rows)
 	}
