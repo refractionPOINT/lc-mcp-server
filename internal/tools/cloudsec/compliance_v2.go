@@ -61,12 +61,12 @@ func registerComplianceV2() {
 			return readProductGET(ctx, spec.suffix, lc.Dict(q))
 		}})
 	}
-	register(toolDef{name: "cloudsec_create_compliance_run", description: "Evaluate compliance with positive detector execution proof and persist an immutable historical run. Missing or stale detector proof is unknown, not pass. Requires cloudsec.set; assignment's framework supersedes framework.", params: []mcp.ToolOption{mcp.WithString("framework"), mcp.WithString("assignment"), mcp.WithString("run_id", mcp.Description("Optional run id for the historical snapshot"))}, handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	register(toolDef{name: "cloudsec_create_compliance_run", description: "Evaluate compliance with positive detector execution proof and persist an immutable historical run. Missing or stale detector proof is unknown, not pass. Requires cloudsec.set; assignment's framework supersedes framework. A large account takes minutes to assess: an HTTP 504 with reason timeout means that the assessment is still running. Then call this tool again with the same framework or assignment and the run_id of that answer, until it returns the finished run. A call without run_id starts another run.", params: []mcp.ToolOption{mcp.WithString("framework"), mcp.WithString("assignment"), mcp.WithString("run_id", mcp.Description("Optional id of the run. A call with the id of a run that exists or is still running returns that run"))}, handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 		b, e := boundedCodeFields(args, nil, "framework", "assignment", "run_id")
 		if e != nil {
 			return tools.ErrorResult(e.Error()), nil
 		}
-		return callPOST(ctx, "compliance/v2", b, defaultTimeout)
+		return callPOST(ctx, "compliance/v2", b, complianceRunTimeout)
 	}})
 	register(toolDef{name: "cloudsec_create_compliance_attestation", description: "Write an attributed immutable control attestation revision (cloudsec.set). Server binds tenant/actor/framework/scope. Read the assessment and prior revisions first. Revocation is a later revision with revoked_at, never an overwrite. Evidence must use credential-free https://, output:// or ticket:// references; no inline secrets.", params: []mcp.ToolOption{mcp.WithObject("attestation", mcp.Required(), mcp.Description("Revision object: id, revision, assignment, framework_id, control_key, outcome (pass/fail/not_applicable), rationale, effective_at, expires_at; optional approved_at, evidence_refs, supersedes_id, revoked_at, expected_scope_hash and expected_framework_version. RFC3339 timestamps. Tenant, framework version, scope and actor are server-owned."))}, handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 		return postProductObject(ctx, args, "attestation", "compliance/attestations")
