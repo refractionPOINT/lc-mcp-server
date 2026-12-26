@@ -24,6 +24,9 @@ const (
 
 	// defaultTimeout covers the gateway's own 20s cloudsec RPC budget plus transport.
 	defaultTimeout = 45 * time.Second
+	// complianceRunTimeout must clear the 50s after which the gateway answers 504 with the
+	// run_id: that answer is how the caller learns which run to ask for again.
+	complianceRunTimeout = 60 * time.Second
 	// providerTestTimeout must clear the gateway's 60s provider-preflight budget
 	// (cloudSecTestTimeout, endpoint_cloudsec.go:45) or a legitimately slow probe
 	// looks like a client failure.

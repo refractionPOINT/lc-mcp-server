@@ -132,7 +132,7 @@ var toolAnnotations = map[string]Annotation{
 	"cloudsec_code_status":                   read(),                  // readProductGET code/status; read-only
 	"cloudsec_code_webhook":                  destroy().Idem().Open(), // POST code/webhook overwrites the GitHub App GLOBAL webhook URL/secret (shared by installations)
 	"cloudsec_create_compliance_attestation": write(),                 // POST compliance/attestations appends an immutable revision; revocation is a later revision, never overwrite
-	"cloudsec_create_compliance_run":         write(),                 // POST compliance/v2 persists a new immutable run each call (run_id optional, server mints)
+	"cloudsec_create_compliance_run":         write(),                 // POST compliance/v2 persists a new immutable run each call without a run_id
 	"cloudsec_create_remediation":            write(),                 // POST findings/{id}/remediations creates a run that does nothing until approved; random idempotency_key per call
 	"cloudsec_decide_remediation":            destroy().Idem().Open(), // Without confirmation reads only; with token POSTs approve/reject/cancel (approve triggers PR/changes in SCM); generation-fenced
 	"cloudsec_dismiss_chokepoint":            destroy().Idem(),        // POST chokepoints/dismiss hides an estate-wide risk from the overview (reversible via restore)
