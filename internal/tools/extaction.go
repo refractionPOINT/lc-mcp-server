@@ -83,6 +83,20 @@ func ExtActionFor(name string) (ExtAction, bool) {
 	return a, ok
 }
 
+// ExtActionToolFor returns the name of the dedicated tool for an extension's action, or "" when there is
+// none. The tool may be outside the profile the caller uses.
+func ExtActionToolFor(extension, action string) string {
+	extActionsMu.RLock()
+	defer extActionsMu.RUnlock()
+	found := ""
+	for name, a := range extActions {
+		if a.Extension == extension && a.Action == action && (found == "" || name < found) {
+			found = name
+		}
+	}
+	return found
+}
+
 // RegisterExtAction registers an extension action tool.
 func RegisterExtAction(a ExtAction) {
 	extActionsMu.Lock()
