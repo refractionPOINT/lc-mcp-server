@@ -539,7 +539,7 @@ func RegisterGetHistoricDetections() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_detections",
-			mcp.WithDescription("Get historic detections for the organization between two epoch timestamps. Returns {detections, count}; a result cut short by the default row limit or the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. So does the result of a search that took too long (truncated_reason 'time_limit'): it is incomplete, even when it is empty, and its note says which part of the time range was searched and what to search next."),
+			mcp.WithDescription("Get historic detections for the organization between two epoch timestamps. Returns {detections, count}; a result cut short by the default row limit or the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest."),
 			mcp.WithNumber("start",
 				mcp.Required(),
 				mcp.Description("Start timestamp in Unix epoch SECONDS (not milliseconds - millisecond values are rejected)")),

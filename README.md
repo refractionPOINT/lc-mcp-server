@@ -238,6 +238,17 @@ Scopes are hierarchical (`admin` > `write` > `read`), and a token granted no sco
 
 Every tool has a `title`, derived from its name in `internal/tools/titles.go`. Every tool lists explicit `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values. They come from one table, `internal/tools/annotations_table.go`, which overrides whatever a tool declares and is the source the scope policy reads. A new tool must add an entry (a test fails otherwise). `readOnlyHint` is true only for tools that change nothing; `destructiveHint` is true for deletes, overwrites, revocations and anything that can disrupt (false for additive writes, and always false for read-only tools); `openWorldHint` is true only when the call itself reaches beyond the organization (tasks an endpoint, creates or changes an output, or actively calls a third-party system).
 
+### The tool list only changes on purpose
+
+A client may refuse a tool, or stop working, when a description it was set up with changes. `TestToolListIsUnchanged` in `cmd/server` therefore compares the whole answer to `tools/list`, byte for byte, with the accepted one in `cmd/server/testdata/tool_list`, and the tools that each `/mcp/<profile>` endpoint lists. It fails for any difference: a new tool, a word of a description, an annotation.
+
+- To tell a caller something new, say it in the tool's answer or its error where you can. Those are not part of the list.
+- To change the list on purpose, run the command below, commit the files it writes, and say in the pull request what changed and why. The diff has one line for each tool that changed.
+
+```bash
+go test ./cmd/server -run TestToolListIsUnchanged -update-tool-list
+```
+
 ### Optional Configuration
 
 ```bash
@@ -552,6 +563,8 @@ import (
 ```
 
 5. **Write tests** in `internal/tools/myprofile/mytool_test.go`
+
+6. **Accept the new tool list**: see [The tool list only changes on purpose](#the-tool-list-only-changes-on-purpose)
 
 ### Code Audit Guidelines
 

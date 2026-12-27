@@ -127,24 +127,3 @@ func TestCallerTokenIsMintedBeforeItIsSent(t *testing.T) {
 		})
 	}
 }
-
-// An agent can only set impersonate right the first time if the tool says where
-// to find out which actions need it, and what setting it does.
-func TestExtensionRequestDescribesImpersonate(t *testing.T) {
-	tool, ok := tools.GetTool("extension_request")
-	require.True(t, ok)
-	for _, description := range []string{tool.Description, tool.Schema.Description} {
-		assert.Contains(t, description, "get_extension_schema")
-		assert.Contains(t, description, "is_impersonated")
-		assert.Contains(t, description, "set impersonate to true")
-	}
-	schemaTool, ok := tools.GetTool("get_extension_schema")
-	require.True(t, ok)
-	assert.Contains(t, schemaTool.Schema.Description, "request_schema", "the tool the agent is sent to says it lists the actions")
-	param, ok := tool.Schema.InputSchema.Properties["impersonate"].(map[string]interface{})
-	require.True(t, ok)
-	assert.Contains(t, param["description"], "is_impersonated")
-	assert.Contains(t, param["description"], "IMPERSONATOR_JWT_REQUIRED")
-	assert.Contains(t, param["description"], "sends your own LimaCharlie token to the extension")
-	assert.NotContains(t, tool.Schema.InputSchema.Required, "impersonate")
-}

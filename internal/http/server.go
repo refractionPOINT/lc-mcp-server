@@ -337,6 +337,9 @@ func (s *Server) createTLSConfig() *tls.Config {
 	}
 }
 
+// Handler returns what Serve serves: every route, behind the middleware.
+func (s *Server) Handler() http.Handler { return s.server.Handler }
+
 // Serve starts the HTTP server
 func (s *Server) Serve(ctx context.Context) error {
 	protocol := "HTTP"

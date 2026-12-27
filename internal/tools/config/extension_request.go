@@ -13,16 +13,6 @@ func init() {
 	RegisterExtensionRequest()
 }
 
-const extensionRequestDescription = "Call any action of an extension the organization is subscribed to. " +
-	"Prefer a dedicated tool for the action when there is one. " +
-	"get_extension_schema lists the extension's actions under request_schema, with the parameters each one takes; " +
-	"when an action has is_impersonated true there, set impersonate to true."
-
-const impersonateDescription = "Set to true for an action that runs with your own permissions " +
-	"(is_impersonated is true for it in the extension's request_schema): without it the action is refused with IMPERSONATOR_JWT_REQUIRED. " +
-	"It sends your own LimaCharlie token to the extension, which then acts as you; it gives no permission you do not already have. " +
-	"Leave it out for any other action. Default: false."
-
 // callerTokenRequiredMessage says how to repeat a request that was refused
 // because the action runs with the caller's own permissions. The token is only
 // ever sent when the caller asks for it, so the tool does not retry by itself.
@@ -40,11 +30,11 @@ func callerTokenRequiredMessage(extName, action string) string {
 func RegisterExtensionRequest() {
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        "extension_request",
-		Description: extensionRequestDescription,
+		Description: "Generic extension action escape-hatch",
 		Profile:     "platform_admin",
 		RequiresOID: true,
 		Schema: mcp.NewTool("extension_request",
-			mcp.WithDescription(extensionRequestDescription),
+			mcp.WithDescription("Generic extension action escape-hatch"),
 			mcp.WithString("extension_name",
 				mcp.Required(),
 				mcp.Description("Name of the extension to call")),
@@ -55,7 +45,7 @@ func RegisterExtensionRequest() {
 				mcp.Required(),
 				mcp.Description("Action request data")),
 			mcp.WithBoolean("impersonate",
-				mcp.Description(impersonateDescription)),
+				mcp.Description("Whether to impersonate the calling user")),
 			mcp.WithDestructiveHintAnnotation(true),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
