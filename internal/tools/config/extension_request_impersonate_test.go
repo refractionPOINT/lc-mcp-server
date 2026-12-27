@@ -1,14 +1,18 @@
 package config
 
 import (
+	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/refractionpoint/lc-mcp-go/internal/auth"
 	"github.com/refractionpoint/lc-mcp-go/internal/exttest"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools"
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/appcontrol"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/mitigation"
 	"github.com/refractionpoint/lc-mcp-go/internal/tools/testutil"
 	"github.com/stretchr/testify/assert"
@@ -52,6 +56,7 @@ func TestExtensionRequestExplainsMissingCallerToken(t *testing.T) {
 		{name: "impersonate false", ext: "ext-example", action: "do_something", extra: map[string]interface{}{"impersonate": false}},
 		{name: "a dedicated tool exists", ext: "ext-mitigation", action: "status", dedicated: "mitigation_get_status"},
 		{name: "an action without one, in an extension with others", ext: "ext-mitigation", action: "no_such_action"},
+		{name: "a dedicated tool that does not send the token", ext: "ext-app-control", action: "get_status"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeAPI.RefuseExtensionRequests(t, http.StatusBadRequest, testutil.CallerTokenRequiredBody(c.ext))
@@ -84,6 +89,45 @@ func TestExtensionRequestDoesNotRepeatImpersonateAdvice(t *testing.T) {
 	assert.NotEmpty(t, sent[0].Get("impersonator_jwt"))
 }
 
+// An API key caller has no token until the first one is minted. The first
+// request must already carry it, from the generic tool and from the dedicated
+// ones, or a caller who set impersonate is refused all the same.
+func TestCallerTokenIsMintedBeforeItIsSent(t *testing.T) {
+	const minted = "minted-token"
+	for _, c := range []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"extension_request", map[string]interface{}{"extension_name": "ext-mitigation", "action": "status", "data": map[string]interface{}{}, "impersonate": true}},
+		{"mitigation_get_status", map[string]interface{}{}},
+	} {
+		t.Run(c.tool, func(t *testing.T) {
+			fakeAPI.Handle(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(r.URL.Path, testutil.ExtensionRequestPathPrefix) {
+					_, _ = w.Write([]byte(`{"data":{}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"jwt":"` + minted + `"}`))
+			})
+			t.Setenv("LC_JWT_URL", fakeAPI.Server.URL)
+			cache := auth.NewSDKCache(time.Minute, nil)
+			t.Cleanup(cache.Close)
+			ctx := auth.WithAuthContext(auth.WithSDKCache(context.Background(), cache),
+				&auth.AuthContext{Mode: auth.AuthModeNormal, OID: exttest.OID, APIKey: "00000000-0000-0000-0000-000000000000"})
+
+			res, err := tools.CallTool(ctx, c.tool, c.args)
+			require.NoError(t, err)
+			require.False(t, res.IsError, resultText(t, res))
+			sent := fakeAPI.ExtensionRequestsTo("ext-mitigation")
+			require.Len(t, sent, 1)
+			form, err := url.ParseQuery(string(sent[0].Body))
+			require.NoError(t, err)
+			assert.Equal(t, minted, form.Get("impersonator_jwt"))
+		})
+	}
+}
+
 // An agent can only set impersonate right the first time if the tool says where
 // to find out which actions need it, and what setting it does.
 func TestExtensionRequestDescribesImpersonate(t *testing.T) {
@@ -94,6 +138,9 @@ func TestExtensionRequestDescribesImpersonate(t *testing.T) {
 		assert.Contains(t, description, "is_impersonated")
 		assert.Contains(t, description, "set impersonate to true")
 	}
+	schemaTool, ok := tools.GetTool("get_extension_schema")
+	require.True(t, ok)
+	assert.Contains(t, schemaTool.Schema.Description, "request_schema", "the tool the agent is sent to says it lists the actions")
 	param, ok := tool.Schema.InputSchema.Properties["impersonate"].(map[string]interface{})
 	require.True(t, ok)
 	assert.Contains(t, param["description"], "is_impersonated")

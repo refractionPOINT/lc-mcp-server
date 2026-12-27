@@ -82,7 +82,7 @@ func RegisterExtensionRequest() {
 			}
 
 			resp := lc.Dict{}
-			if err := org.ExtensionRequest(&resp, name, action, lc.Dict(data), impersonate); err != nil {
+			if err := tools.ExtensionRequest(org, &resp, name, action, lc.Dict(data), impersonate); err != nil {
 				if kind, _ := tools.ClassifyExtensionError(name, err); kind == tools.ExtensionErrorCallerTokenRequired && !impersonate {
 					return tools.ErrorResultf("%s Details: failed to call extension '%s' action '%s': %v", callerTokenRequiredMessage(name, action), name, action, err), nil
 				}

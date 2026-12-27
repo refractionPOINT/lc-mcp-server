@@ -93,7 +93,7 @@ func registerRecordTools() {
 // requestData calls a read action of ext-mitigation and returns the data of its answer.
 func requestData(org *lc.Organization, action string) (interface{}, error) {
 	resp := lc.Dict{}
-	if err := org.ExtensionRequest(&resp, extension, action, lc.Dict{}, true); err != nil {
+	if err := tools.ExtensionRequest(org, &resp, extension, action, lc.Dict{}, true); err != nil {
 		return nil, err
 	}
 	return resp["data"], nil

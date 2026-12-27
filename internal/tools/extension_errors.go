@@ -32,11 +32,14 @@ import (
 // Matching is deliberately narrow: RECORD_NOT_FOUND must be what failed the
 // credential minting, so a missing hive record anywhere else (a lookup, a
 // secret, a rule the extension reads) is not mistaken for a missing
-// subscription, and the status code must agree with the shape.
+// subscription, and the status code must agree with the shape. A missing caller
+// token must be the whole refusal, for the extension that was called: an
+// extension that ran and then failed on a request of its own to another
+// extension can quote the same words, and it did do something.
 var (
 	extensionNotSubscribedRe = regexp.MustCompile(`failed to generate jwt for extension(?: ([a-zA-Z0-9][a-zA-Z0-9_.\-]*))?: (?:lc_error_code:)?RECORD_NOT_FOUND\b`)
 	missingExtRequestRe      = regexp.MustCompile(`unauthorized: missing permission ext\.request(?:[^a-zA-Z0-9_.+]|$)`)
-	callerTokenRequiredRe    = regexp.MustCompile(`invalid request to [a-zA-Z0-9][a-zA-Z0-9_.\-]*: (?:lc_error_code:)?IMPERSONATOR_JWT_REQUIRED\b`)
+	callerTokenRequiredRe    = regexp.MustCompile(`"error": ?"(?:lc_error_code:)?EXTENSION_REQUEST_ERROR - invalid request to ([a-zA-Z0-9][a-zA-Z0-9_.\-]*): (?:lc_error_code:)?IMPERSONATOR_JWT_REQUIRED\b`)
 )
 
 // ExtensionErrorKind says why an extension request was refused.
@@ -85,7 +88,7 @@ func ClassifyExtensionError(extName string, err error) (ExtensionErrorKind, stri
 			}
 			return ExtensionErrorNotSubscribed, extName
 		}
-		if callerTokenRequiredRe.MatchString(text) {
+		if m := callerTokenRequiredRe.FindStringSubmatch(text); m != nil && m[1] == extName {
 			return ExtensionErrorCallerTokenRequired, extName
 		}
 	case http.StatusUnauthorized:
