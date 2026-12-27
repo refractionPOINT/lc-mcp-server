@@ -587,7 +587,7 @@ func RegisterGetHistoricEvents() {
 		Profile:     "historical_data",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_historic_events",
-			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; a result cut short by the limit, the default one included, or by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. So does the result of a search that took too long (truncated_reason 'time_limit'): it is incomplete, and its note says how far the search got and what to search next. If pagination fails partway through it returns truncated=true and error instead, and the events are a partial result."),
+			mcp.WithDescription("Get historical events for a sensor between timestamps. Returns {events, count}; a result cut short by the limit, the default one included, or by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. If pagination fails partway through it returns truncated=true and error instead, and the events are a partial result."),
 			mcp.WithString("sid",
 				mcp.Required(),
 				mcp.Description("Sensor ID (UUID)")),

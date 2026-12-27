@@ -130,11 +130,11 @@ func RegisterListExtensionSubscriptions() {
 func RegisterGetExtensionSchema() {
 	tools.RegisterTool(&tools.ToolRegistration{
 		Name:        "get_extension_schema",
-		Description: "Get the schema of an extension: its configuration, and the actions it accepts (request_schema) with their parameters",
+		Description: "Get the configuration schema for an extension",
 		Profile:     "platform_admin",
 		RequiresOID: true,
 		Schema: mcp.NewTool("get_extension_schema",
-			mcp.WithDescription("Get the schema of an extension: its configuration, and the actions it accepts (request_schema) with their parameters"),
+			mcp.WithDescription("Get the configuration schema definition for an extension"),
 			mcp.WithString("extension_name",
 				mcp.Required(),
 				mcp.Description("Name of the extension to get the schema for")),

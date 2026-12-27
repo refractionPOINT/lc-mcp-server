@@ -33,7 +33,7 @@ func RegisterListAuditLogs() {
 		Profile:     "platform_admin",
 		RequiresOID: true,
 		Schema: mcp.NewTool("list_audit_logs",
-			mcp.WithDescription("List org audit logs. Returns {events, count}; a result cut short by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. So does the result of a search that took too long (truncated_reason 'time_limit'): it is incomplete, and its note says how far the search got and what to search next. If a page after the first fails it returns truncated=true and error instead, and the events are a partial result."),
+			mcp.WithDescription("List org audit logs. Returns {events, count}; a result cut short by the result size cap also has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest."),
 			mcp.WithNumber("start",
 				mcp.Description("Start of the window to query, in unix seconds")),
 			mcp.WithNumber("end",

@@ -61,7 +61,7 @@ func registerComplianceV2() {
 			return readProductGET(ctx, spec.suffix, lc.Dict(q))
 		}})
 	}
-	register(toolDef{name: "cloudsec_create_compliance_run", description: "Evaluate compliance with positive detector execution proof and persist an immutable historical run. Missing or stale detector proof is unknown, not pass. Requires cloudsec.set; assignment's framework supersedes framework. A large account takes minutes to assess: an HTTP 504 with reason timeout means that the assessment is still running. Then call this tool again with the same framework or assignment and the run_id of that answer, until it returns the finished run. A call without run_id starts another run.", params: []mcp.ToolOption{mcp.WithString("framework"), mcp.WithString("assignment"), mcp.WithString("run_id", mcp.Description("Optional id of the run. A call with the id of a run that exists or is still running returns that run"))}, handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	register(toolDef{name: "cloudsec_create_compliance_run", description: "Evaluate compliance with positive detector execution proof and persist an immutable historical run. Missing or stale detector proof is unknown, not pass. Requires cloudsec.set; assignment's framework supersedes framework.", params: []mcp.ToolOption{mcp.WithString("framework"), mcp.WithString("assignment"), mcp.WithString("run_id", mcp.Description("Optional run id for the historical snapshot"))}, handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 		b, e := boundedCodeFields(args, nil, "framework", "assignment", "run_id")
 		if e != nil {
 			return tools.ErrorResult(e.Error()), nil

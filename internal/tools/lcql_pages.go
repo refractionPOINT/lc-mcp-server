@@ -66,9 +66,8 @@ func lcqlOutOfTime(ctx context.Context) bool {
 // LCQLLimitDescription documents the limit argument of the LCQL tools.
 var LCQLLimitDescription = fmt.Sprintf("Maximum number of results to return, must be greater than 0. "+
 	"Defaults to %d when omitted. Results are also cut at %d MiB of row data whatever the limit; "+
-	"a cut result has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest. "+
-	"So does the result of a search stopped because it ran for too long (truncated_reason '%s'): it is incomplete, whatever the limit.",
-	LCQLDefaultRowLimit, MaxResultBytes>>20, TruncatedTimeLimit)
+	"a cut result has has_more true, a 'truncated_reason' and a 'note' saying how to get the rest.",
+	LCQLDefaultRowLimit, MaxResultBytes>>20)
 
 // LCQLLimit is the row limit an LCQL tool collects up to.
 type LCQLLimit struct {
