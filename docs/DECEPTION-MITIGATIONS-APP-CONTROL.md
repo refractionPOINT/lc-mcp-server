@@ -27,7 +27,9 @@ this server. Then:
   to the extension. A refusal for either reason is explained, with the next step.
 - **Mitigations** actions run with the caller's own permissions: reads need
   `mitigation.get`. Each write tool's description names its permission
-  (`mitigation.set`, `mitigation.approve`, `sensor.task` and so on).
+  (`mitigation.set`, `mitigation.approve`, `sensor.task` and so on). The
+  `mitigation_*` tools send your token themselves. The generic `extension_request`
+  sends it only when you set `impersonate` to true, and says so when an action needs it.
 - **Application Control** observation reads run with the caller's permissions and
   need `app_control.get`. `app_control_set_observation_status` and
   `app_control_allow_observations` need `app_control.set`.

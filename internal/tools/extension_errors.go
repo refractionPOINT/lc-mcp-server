@@ -11,7 +11,7 @@ import (
 )
 
 // An extension request (POST /v1/extension/request/<extension>) can be refused
-// before it reaches the extension in two ways the caller can act on. Both come
+// before it reaches the extension in ways the caller can act on. They come
 // back from the SDK as an lc.RESTError whose text is
 // "api error: <HTTP status>: <response body>":
 //
@@ -24,14 +24,22 @@ import (
 //   - 401 {"error":"unauthorized: missing permission ext.request"}: the
 //     credentials in use lack ext.request on the org, which every extension
 //     request needs.
+//   - 400, "lc_error_code:EXTENSION_REQUEST_ERROR - invalid request to
+//     <extension>: lc_error_code:IMPERSONATOR_JWT_REQUIRED": the action runs with
+//     the caller's own permissions and the request did not carry the caller's
+//     token.
 //
 // Matching is deliberately narrow: RECORD_NOT_FOUND must be what failed the
 // credential minting, so a missing hive record anywhere else (a lookup, a
 // secret, a rule the extension reads) is not mistaken for a missing
-// subscription, and the status code must agree with the shape.
+// subscription, and the status code must agree with the shape. A missing caller
+// token must be the whole refusal, for the extension that was called: an
+// extension that ran and then failed on a request of its own to another
+// extension can quote the same words, and it did do something.
 var (
 	extensionNotSubscribedRe = regexp.MustCompile(`failed to generate jwt for extension(?: ([a-zA-Z0-9][a-zA-Z0-9_.\-]*))?: (?:lc_error_code:)?RECORD_NOT_FOUND\b`)
 	missingExtRequestRe      = regexp.MustCompile(`unauthorized: missing permission ext\.request(?:[^a-zA-Z0-9_.+]|$)`)
+	callerTokenRequiredRe    = regexp.MustCompile(`"error": ?"(?:lc_error_code:)?EXTENSION_REQUEST_ERROR - invalid request to ([a-zA-Z0-9][a-zA-Z0-9_.\-]*): (?:lc_error_code:)?IMPERSONATOR_JWT_REQUIRED\b`)
 )
 
 // ExtensionErrorKind says why an extension request was refused.
@@ -46,6 +54,11 @@ const (
 	// ExtensionErrorMissingExtRequest means the credentials in use lack the
 	// ext.request permission on the organization.
 	ExtensionErrorMissingExtRequest
+	// ExtensionErrorCallerTokenRequired means the action runs with the caller's
+	// own permissions and the request did not carry the caller's token. What to
+	// do about it depends on the tool, so DescribeExtensionError leaves it to
+	// the one tool where the caller chooses (extension_request).
+	ExtensionErrorCallerTokenRequired
 )
 
 // ClassifyExtensionError says why a request to extension extName failed, and
@@ -74,6 +87,9 @@ func ClassifyExtensionError(extName string, err error) (ExtensionErrorKind, stri
 				extName = m[1]
 			}
 			return ExtensionErrorNotSubscribed, extName
+		}
+		if m := callerTokenRequiredRe.FindStringSubmatch(text); m != nil && m[1] == extName {
+			return ExtensionErrorCallerTokenRequired, extName
 		}
 	case http.StatusUnauthorized:
 		if missingExtRequestRe.MatchString(text) {

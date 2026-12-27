@@ -29,6 +29,13 @@ func ExtensionUnrelatedNotFoundBody(ext string) string {
 	return fmt.Sprintf(`{"data":null,"error":"lc_error_code:EXTENSION_REQUEST_ERROR - invalid request to %s: lc_error_code:RECORD_NOT_FOUND - record name 'secret:missing-secret'","retry":false}`, ext)
 }
 
+// CallerTokenRequiredBody is the gateway's 400 body for an extension action that
+// runs with the caller's own permissions, when the request did not carry the
+// caller's token.
+func CallerTokenRequiredBody(ext string) string {
+	return fmt.Sprintf(`{"data":null,"error":"lc_error_code:EXTENSION_REQUEST_ERROR - invalid request to %s: lc_error_code:IMPERSONATOR_JWT_REQUIRED","retry":false}`, ext)
+}
+
 // RefuseExtensionRequests makes the fake gateway answer every extension request
 // with status and body, and anything else with an empty JSON object.
 func (f *FakeAPI) RefuseExtensionRequests(t *testing.T, status int, body string) {

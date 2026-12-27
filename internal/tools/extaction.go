@@ -83,6 +83,20 @@ func ExtActionFor(name string) (ExtAction, bool) {
 	return a, ok
 }
 
+// ExtActionToolFor returns the name of the dedicated tool that runs an extension's action with the caller's
+// token, or "" when there is none. The tool may be outside the profile the caller uses.
+func ExtActionToolFor(extension, action string) string {
+	extActionsMu.RLock()
+	defer extActionsMu.RUnlock()
+	found := ""
+	for name, a := range extActions {
+		if a.Extension == extension && a.Action == action && a.Impersonate && (found == "" || name < found) {
+			found = name
+		}
+	}
+	return found
+}
+
 // RegisterExtAction registers an extension action tool.
 func RegisterExtAction(a ExtAction) {
 	extActionsMu.Lock()
@@ -135,7 +149,7 @@ func invokeExtAction(ctx context.Context, a ExtAction, args map[string]interface
 	var resp lc.Dict
 	if a.ReadOnly {
 		resp = lc.Dict{}
-		err = org.ExtensionRequest(&resp, a.Extension, a.Action, data, a.Impersonate)
+		err = ExtensionRequest(org, &resp, a.Extension, a.Action, data, a.Impersonate)
 	} else {
 		resp, err = ExtensionRequestOnce(ctx, org, a.Extension, a.Action, data, a.Impersonate)
 	}
@@ -331,6 +345,16 @@ func SetExtensionJWTRefreshForTest(refresh func(org *lc.Organization) string) (r
 	previous := refreshExtensionJWT
 	refreshExtensionJWT = refresh
 	return func() { refreshExtensionJWT = previous }
+}
+
+// ExtensionRequest is org.ExtensionRequest for a request that may carry the caller's token (impersonate). The
+// SDK fills that token in before it mints the first one for an API key, so the first request of an API key
+// caller would carry an empty token and be refused: mint it first.
+func ExtensionRequest(org *lc.Organization, resp *lc.Dict, extension, action string, data lc.Dict, impersonate bool) error {
+	if impersonate && org.GetCurrentJWT() == "" {
+		refreshExtensionJWT(org)
+	}
+	return org.ExtensionRequest(resp, extension, action, data, impersonate)
 }
 
 // ExtensionRequestOnce sends an extension request at most once: the X-LC-No-Retry header keeps every hop from
