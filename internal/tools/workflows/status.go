@@ -48,9 +48,9 @@ func init() {
 
 	register("workflow_list_reviews", ReadonlyProfile,
 		"List releases by review state, newest first: by default the review queue (`awaiting_review`), or approved, denied or revoked. "+
-			"Per release its author, package, `revision`, `blockers` and whether the caller `can_review`. A release's author cannot review it, and "+
-			"one whose author is not known cannot be approved until its policy is written again with a change. Reviewing is the reviewer's own "+
-			"act in the console or CLI; there is no review tool here. Requires workflow.get and workflow_policy.get.",
+			"Per release its author, package, `revision`, `blockers` and whether the caller `can_review`. Whoever has workflow.approve may decide, also "+
+			"the author of the release. Reviewing is the reviewer's own act in the console or CLI; "+
+			"there is no review tool here. Requires workflow.get and workflow_policy.get.",
 		[]mcp.ToolOption{
 			mcp.WithString("workflow", mcp.Description("Optional. Only this workflow.")),
 			mcp.WithString("state", mcp.Enum("awaiting_review", "approved", "denied", "revoked"), mcp.Description("Optional. The review state; default awaiting_review.")),
