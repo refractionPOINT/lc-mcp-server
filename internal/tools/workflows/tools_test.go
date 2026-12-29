@@ -93,6 +93,9 @@ func TestHighImpactToolsAskForTheUsersExplicitDecision(t *testing.T) {
 		assert.Contains(t, reg.Description, phrase, name)
 		assert.Contains(t, reg.Description, "HIGH IMPACT", name)
 	}
+	// The permission alone decides who may approve, so only this text keeps an agent from approving its own run.
+	reg, _ := tools.GetTool("workflow_decide")
+	assert.Contains(t, reg.Description, "never approve to unblock a run you started")
 }
 
 func TestToolsCallTheirRoutesWithOnlyTheirFields(t *testing.T) {
