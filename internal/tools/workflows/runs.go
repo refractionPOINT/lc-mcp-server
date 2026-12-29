@@ -113,7 +113,7 @@ func init() {
 
 	register("workflow_signal_run", Profile,
 		"Deliver a named signal to a run that waits for it (`await w.signal(...)` in the flow). HIGH IMPACT: the value becomes the waiting "+
-			"step's result and the run goes on to its next steps, which may include real effects. Whoever sends a signal cannot approve that run's effects. Only send a value the user gave. Take `job_id`, "+
+			"step's result and the run goes on to its next steps, which may include real effects. Only send a value the user gave. Take `job_id`, "+
 			"`at` and `revision` from the waiting job in workflow_list_jobs. Sent once, never retried. Requires workflow.run.get and workflow.exec.",
 		[]mcp.ToolOption{
 			mcp.WithString("run_id", mcp.Required(), mcp.Description("The run id.")),
