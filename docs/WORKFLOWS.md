@@ -121,9 +121,10 @@ replaces the rollback, so record the rollback in the code as well.
 
 A step that needs an approval waits with an `approval_id`. `workflow_get_approval` shows what the decision covers and
 its `intent_sha256`. `workflow_decide` sends `approve` or `deny` with that digest, so a decision only applies to what
-the approver saw. Nobody can decide a run they started or gave input to (a keyed event or a signal), and with a quorum
-each vote must come from a different person. A user and all of that user's API keys are one person; an organization API
-key is its own. The descriptions tell the agent never to decide on the user's behalf.
+the approver saw. Whoever has `workflow.approve` may decide, also a run they started or gave input to, unless the
+workflow's policy names other `approvers`. With a quorum each vote must come from a different person. A user and all of
+that user's API keys are one person; an organization API key is its own. The descriptions tell the agent never to decide
+on the user's behalf.
 
 ## Signals
 
