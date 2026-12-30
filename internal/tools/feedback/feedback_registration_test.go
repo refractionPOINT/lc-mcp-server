@@ -42,3 +42,22 @@ func TestFeedbackToolRegistration(t *testing.T) {
 		}
 	})
 }
+
+func TestFeedbackPlaybookCredentials(t *testing.T) {
+	const ref = "hive://secret/playbook-api-key"
+	data := feedbackRequestData(map[string]interface{}{
+		"playbook_name":        "contain-host",
+		"playbook_credentials": ref,
+	}, "web", "Isolate?", "playbook")
+	assert.Equal(t, ref, data["playbook_credentials"])
+
+	data = feedbackRequestData(map[string]interface{}{"playbook_name": "contain-host"}, "web", "Isolate?", "playbook")
+	assert.NotContains(t, data, "playbook_credentials")
+
+	for _, name := range []string{"request_feedback_approval", "request_feedback_ack", "request_feedback_question"} {
+		tool, exists := tools.GetTool(name)
+		require.True(t, exists)
+		assert.Contains(t, tool.Schema.InputSchema.Properties, "playbook_credentials", name)
+		assert.NotContains(t, tool.Schema.InputSchema.Required, "playbook_credentials", name)
+	}
+}

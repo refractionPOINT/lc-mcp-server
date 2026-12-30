@@ -34,7 +34,7 @@ func feedbackRequestData(args map[string]interface{}, channel string, question s
 		"question":             question,
 		"feedback_destination": destination,
 	}
-	for _, key := range []string{"case_id", "playbook_name", "ai_agent_name"} {
+	for _, key := range []string{"case_id", "playbook_name", "playbook_credentials", "ai_agent_name"} {
 		if v := asString(args, key); v != "" {
 			data[key] = v
 		}
@@ -86,6 +86,8 @@ func RegisterRequestFeedbackApproval() {
 				mcp.Description("Case number to attach the response to (required when destination is 'case')")),
 			mcp.WithString("playbook_name",
 				mcp.Description("Playbook to trigger with the response (required when destination is 'playbook')")),
+			mcp.WithString("playbook_credentials",
+				mcp.Description("API key the playbook runs with, as a 'hive://secret/<name>' reference to a secret you have access to; never the key itself (only when destination is 'playbook'). Without it the playbook gets no SDK and cannot act on the organization")),
 			mcp.WithString("ai_agent_name",
 				mcp.Description("ai_agent hive record to start with the response (required when destination is 'ai_agent')")),
 			mcp.WithObject("approved_content",
@@ -170,6 +172,8 @@ func RegisterRequestFeedbackAck() {
 				mcp.Description("Case number to attach the response to (required when destination is 'case')")),
 			mcp.WithString("playbook_name",
 				mcp.Description("Playbook to trigger with the response (required when destination is 'playbook')")),
+			mcp.WithString("playbook_credentials",
+				mcp.Description("API key the playbook runs with, as a 'hive://secret/<name>' reference to a secret you have access to; never the key itself (only when destination is 'playbook'). Without it the playbook gets no SDK and cannot act on the organization")),
 			mcp.WithString("ai_agent_name",
 				mcp.Description("ai_agent hive record to start with the response (required when destination is 'ai_agent')")),
 			mcp.WithObject("acknowledged_content",
@@ -244,6 +248,8 @@ func RegisterRequestFeedbackQuestion() {
 				mcp.Description("Case number to attach the response to (required when destination is 'case')")),
 			mcp.WithString("playbook_name",
 				mcp.Description("Playbook to trigger with the response (required when destination is 'playbook')")),
+			mcp.WithString("playbook_credentials",
+				mcp.Description("API key the playbook runs with, as a 'hive://secret/<name>' reference to a secret you have access to; never the key itself (only when destination is 'playbook'). Without it the playbook gets no SDK and cannot act on the organization")),
 			mcp.WithString("ai_agent_name",
 				mcp.Description("ai_agent hive record to start with the response (required when destination is 'ai_agent')")),
 			mcp.WithNumber("timeout_seconds",
