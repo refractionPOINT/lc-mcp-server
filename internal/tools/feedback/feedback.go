@@ -2,6 +2,8 @@ package feedback
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -23,6 +25,27 @@ func init() {
 // feedbackExtensionName is the extension that backs the feedback system.
 const feedbackExtensionName = "ext-feedback"
 
+const secretRefPrefix = "hive://secret/"
+
+// checkPlaybookCredentials refuses a playbook_credentials that is not a
+// reference to a secret, so that an API key pasted by an assistant goes no
+// further, and one that the destination has no use for. The error never quotes
+// the value.
+func checkPlaybookCredentials(args map[string]interface{}, destination string) error {
+	v, given := args["playbook_credentials"]
+	if !given || v == nil || v == "" {
+		return nil
+	}
+	ref, ok := v.(string)
+	if !ok || !strings.HasPrefix(ref, secretRefPrefix) || strings.TrimSpace(strings.TrimPrefix(ref, secretRefPrefix)) == "" {
+		return errors.New("playbook_credentials must be a 'hive://secret/<name>' reference, never the key itself")
+	}
+	if destination != "playbook" {
+		return errors.New("playbook_credentials can only be used when feedback_destination is 'playbook'")
+	}
+	return nil
+}
+
 // feedbackRequestData builds the parameters shared by every ext-feedback
 // request action, mirroring the shaping the SDK uses (optional parameters are
 // only sent when set). The requests go through ExtensionRequest directly rather
@@ -34,7 +57,7 @@ func feedbackRequestData(args map[string]interface{}, channel string, question s
 		"question":             question,
 		"feedback_destination": destination,
 	}
-	for _, key := range []string{"case_id", "playbook_name", "ai_agent_name"} {
+	for _, key := range []string{"case_id", "playbook_name", "playbook_credentials", "ai_agent_name"} {
 		if v := asString(args, key); v != "" {
 			data[key] = v
 		}
@@ -86,6 +109,8 @@ func RegisterRequestFeedbackApproval() {
 				mcp.Description("Case number to attach the response to (required when destination is 'case')")),
 			mcp.WithString("playbook_name",
 				mcp.Description("Playbook to trigger with the response (required when destination is 'playbook')")),
+			mcp.WithString("playbook_credentials",
+				mcp.Description("API key the playbook runs with, as a 'hive://secret/<name>' reference to a secret you have access to; never the key itself (only when destination is 'playbook'). Without it the playbook gets no SDK and cannot act on the organization")),
 			mcp.WithString("ai_agent_name",
 				mcp.Description("ai_agent hive record to start with the response (required when destination is 'ai_agent')")),
 			mcp.WithObject("approved_content",
@@ -112,6 +137,9 @@ func RegisterRequestFeedbackApproval() {
 			destination, ok := args["feedback_destination"].(string)
 			if !ok || destination == "" {
 				return tools.ErrorResult("feedback_destination parameter is required"), nil
+			}
+			if err := checkPlaybookCredentials(args, destination); err != nil {
+				return tools.ErrorResult(err.Error()), nil
 			}
 
 			org, err := getOrganization(ctx)
@@ -170,6 +198,8 @@ func RegisterRequestFeedbackAck() {
 				mcp.Description("Case number to attach the response to (required when destination is 'case')")),
 			mcp.WithString("playbook_name",
 				mcp.Description("Playbook to trigger with the response (required when destination is 'playbook')")),
+			mcp.WithString("playbook_credentials",
+				mcp.Description("API key the playbook runs with, as a 'hive://secret/<name>' reference to a secret you have access to; never the key itself (only when destination is 'playbook'). Without it the playbook gets no SDK and cannot act on the organization")),
 			mcp.WithString("ai_agent_name",
 				mcp.Description("ai_agent hive record to start with the response (required when destination is 'ai_agent')")),
 			mcp.WithObject("acknowledged_content",
@@ -192,6 +222,9 @@ func RegisterRequestFeedbackAck() {
 			destination, ok := args["feedback_destination"].(string)
 			if !ok || destination == "" {
 				return tools.ErrorResult("feedback_destination parameter is required"), nil
+			}
+			if err := checkPlaybookCredentials(args, destination); err != nil {
+				return tools.ErrorResult(err.Error()), nil
 			}
 
 			org, err := getOrganization(ctx)
@@ -244,6 +277,8 @@ func RegisterRequestFeedbackQuestion() {
 				mcp.Description("Case number to attach the response to (required when destination is 'case')")),
 			mcp.WithString("playbook_name",
 				mcp.Description("Playbook to trigger with the response (required when destination is 'playbook')")),
+			mcp.WithString("playbook_credentials",
+				mcp.Description("API key the playbook runs with, as a 'hive://secret/<name>' reference to a secret you have access to; never the key itself (only when destination is 'playbook'). Without it the playbook gets no SDK and cannot act on the organization")),
 			mcp.WithString("ai_agent_name",
 				mcp.Description("ai_agent hive record to start with the response (required when destination is 'ai_agent')")),
 			mcp.WithNumber("timeout_seconds",
@@ -264,6 +299,9 @@ func RegisterRequestFeedbackQuestion() {
 			destination, ok := args["feedback_destination"].(string)
 			if !ok || destination == "" {
 				return tools.ErrorResult("feedback_destination parameter is required"), nil
+			}
+			if err := checkPlaybookCredentials(args, destination); err != nil {
+				return tools.ErrorResult(err.Error()), nil
 			}
 
 			org, err := getOrganization(ctx)
