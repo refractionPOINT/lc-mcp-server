@@ -2,6 +2,8 @@ package feedback
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
@@ -22,6 +24,27 @@ func init() {
 
 // feedbackExtensionName is the extension that backs the feedback system.
 const feedbackExtensionName = "ext-feedback"
+
+const secretRefPrefix = "hive://secret/"
+
+// checkPlaybookCredentials refuses a playbook_credentials that is not a
+// reference to a secret, so that an API key pasted by an assistant goes no
+// further, and one that the destination has no use for. The error never quotes
+// the value.
+func checkPlaybookCredentials(args map[string]interface{}, destination string) error {
+	v, given := args["playbook_credentials"]
+	if !given || v == nil || v == "" {
+		return nil
+	}
+	ref, ok := v.(string)
+	if !ok || !strings.HasPrefix(ref, secretRefPrefix) || strings.TrimSpace(strings.TrimPrefix(ref, secretRefPrefix)) == "" {
+		return errors.New("playbook_credentials must be a 'hive://secret/<name>' reference, never the key itself")
+	}
+	if destination != "playbook" {
+		return errors.New("playbook_credentials can only be used when feedback_destination is 'playbook'")
+	}
+	return nil
+}
 
 // feedbackRequestData builds the parameters shared by every ext-feedback
 // request action, mirroring the shaping the SDK uses (optional parameters are
@@ -115,6 +138,9 @@ func RegisterRequestFeedbackApproval() {
 			if !ok || destination == "" {
 				return tools.ErrorResult("feedback_destination parameter is required"), nil
 			}
+			if err := checkPlaybookCredentials(args, destination); err != nil {
+				return tools.ErrorResult(err.Error()), nil
+			}
 
 			org, err := getOrganization(ctx)
 			if err != nil {
@@ -197,6 +223,9 @@ func RegisterRequestFeedbackAck() {
 			if !ok || destination == "" {
 				return tools.ErrorResult("feedback_destination parameter is required"), nil
 			}
+			if err := checkPlaybookCredentials(args, destination); err != nil {
+				return tools.ErrorResult(err.Error()), nil
+			}
 
 			org, err := getOrganization(ctx)
 			if err != nil {
@@ -270,6 +299,9 @@ func RegisterRequestFeedbackQuestion() {
 			destination, ok := args["feedback_destination"].(string)
 			if !ok || destination == "" {
 				return tools.ErrorResult("feedback_destination parameter is required"), nil
+			}
+			if err := checkPlaybookCredentials(args, destination); err != nil {
+				return tools.ErrorResult(err.Error()), nil
 			}
 
 			org, err := getOrganization(ctx)
