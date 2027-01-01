@@ -800,7 +800,9 @@ var ProfileDefinitions = map[string][]string{
 		"mitigation_get_config",
 	},
 	"app_control": {
-		// Application Control and Network Control (ext-app-control): policies and rules (four hives), event-collection status, Observations and allowing observed applications.
+		// Endpoint Control (ext-app-control): policies and rules, what happens on a machine, the impact of a policy change, event-collection status, Observations and allowing observed applications.
+		"app_control_check",
+		"app_control_get_impact",
 		"app_control_get_status",
 		"app_control_list_observations",
 		"app_control_get_observation",
@@ -818,17 +820,11 @@ var ProfileDefinitions = map[string][]string{
 		"app_control_get_rule",
 		"app_control_set_rule",
 		"app_control_delete_rule",
-		"network_control_list_policies",
-		"network_control_get_policy",
-		"network_control_set_policy",
-		"network_control_delete_policy",
-		"network_control_list_rules",
-		"network_control_get_rule",
-		"network_control_set_rule",
-		"network_control_delete_rule",
 	},
 	"app_control_readonly": {
-		// Application Control and Network Control reads: policies, rules, status and Observations.
+		// Endpoint Control reads: policies, rules, check, impact, status and Observations.
+		"app_control_check",
+		"app_control_get_impact",
 		"app_control_get_status",
 		"app_control_list_observations",
 		"app_control_get_observation",
@@ -840,10 +836,6 @@ var ProfileDefinitions = map[string][]string{
 		"app_control_get_policy",
 		"app_control_list_rules",
 		"app_control_get_rule",
-		"network_control_list_policies",
-		"network_control_get_policy",
-		"network_control_list_rules",
-		"network_control_get_rule",
 	},
 	"workflows": {
 		// Workflows (WORKFLOWS_ENABLED): start, cancel and signal runs, and read status, releases, runs, health and queues. No approvals or policy writes.

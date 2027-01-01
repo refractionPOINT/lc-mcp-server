@@ -14,7 +14,7 @@ import (
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/admin"
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/ai"         // AI-powered generation tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/api"        // Generic API access tools
-	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/appcontrol" // Application Control and Network Control tools
+	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/appcontrol" // Endpoint Control tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/artifacts"  // Artifact tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cases"      // Case management tools
 	_ "github.com/refractionpoint/lc-mcp-go/internal/tools/cloudsec"   // Cloud Security (CNAPP) tools

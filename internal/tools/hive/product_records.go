@@ -27,6 +27,70 @@ type ProductRecordTools struct {
 	Permissions string
 	// ListTool, GetTool, SetTool and DeleteTool are the tool names.
 	ListTool, GetTool, SetTool, DeleteTool string
+	// CheckChange, when set, runs before a record is written or deleted. The set and delete tools then take
+	// confirm: a delete always needs it, a write when CheckChange says so. Without it nothing changes and the
+	// answer is what CheckChange found.
+	CheckChange func(org *lc.Organization, c RecordChange) (ChangeCheck, *mcp.CallToolResult)
+	// SetCheck and DeleteCheck say in the descriptions what CheckChange shows and when confirm is needed.
+	SetCheck, DeleteCheck string
+}
+
+// RecordChange is a change that a tool is about to make to a product record.
+type RecordChange struct {
+	Name string
+	// Delete is true for a delete; the other fields describe a write.
+	Delete bool
+	// Data is nil when only metadata changes.
+	Data map[string]interface{}
+	// Enabled is nil when the caller does not change it.
+	Enabled *bool
+}
+
+// ChangeCheck is what CheckChange found.
+type ChangeCheck struct {
+	// Impact is what the change does, for the tool's answer; nil when there is nothing to say.
+	Impact interface{}
+	// NeedsConfirm is true when a write needs confirm.
+	NeedsConfirm bool
+	// ETag is the etag of the record that was looked at. A write without an etag of its own uses it.
+	ETag string
+}
+
+// check runs CheckChange. A non-nil result ends the tool call: the change was refused, or waits for confirm.
+func (p ProductRecordTools) check(org *lc.Organization, c RecordChange, args map[string]interface{}) (ChangeCheck, *mcp.CallToolResult) {
+	if p.CheckChange == nil {
+		return ChangeCheck{}, nil
+	}
+	confirm := false
+	if v, present := args["confirm"]; present && v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return ChangeCheck{}, tools.ErrorResult("confirm must be a boolean")
+		}
+		confirm = b
+	}
+	found, errResult := p.CheckChange(org, c)
+	if errResult != nil {
+		return found, errResult
+	}
+	if !confirm && (c.Delete || found.NeedsConfirm) {
+		return found, tools.SuccessResult(map[string]interface{}{
+			"changed": false,
+			"name":    c.Name,
+			"hive":    p.Hive,
+			"impact":  found.Impact,
+			"next":    "Nothing was changed. Show the impact to the user. If they agree, call again with the same arguments and confirm: true.",
+		})
+	}
+	return found, nil
+}
+
+// withConfirm adds the confirm parameter when the record's changes are checked.
+func (p ProductRecordTools) withConfirm(description string) mcp.ToolOption {
+	if p.CheckChange == nil {
+		return func(*mcp.Tool) {}
+	}
+	return mcp.WithBoolean("confirm", mcp.Description(description))
 }
 
 // RegisterProductRecordTools registers the four record tools of a product hive.
@@ -90,11 +154,12 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 		Profile:     p.Profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool(p.SetTool,
-			mcp.WithDescription(fmt.Sprintf("%s Create one %s or replace its data, or (without data) only enable, disable, tag or comment an existing one. The hive validates the record and refuses it with the problems. Replacing keeps the record's metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if the record changed since it was read. The hive checks the etag only against a stored record: a record deleted since it was read is created again.%s", p.About, p.Noun, p.GetTool, tail)),
+			mcp.WithDescription(fmt.Sprintf("%s Create one %s or replace its data, or (without data) only enable, disable, tag or comment an existing one. The hive validates the record and refuses it with the problems. Replacing keeps the record's metadata unless enabled, tags or comment are given; a new record is created enabled. Give etag (from %s) to refuse the write if the record changed since it was read. The hive checks the etag only against a stored record: a record deleted since it was read is created again.%s%s", p.About, p.Noun, p.GetTool, p.SetCheck, tail)),
 			mcp.WithString("name", mcp.Required(), mcp.Description(fmt.Sprintf("The %s's record name.", p.Noun))),
 			mcp.WithObject("data", mcp.Description(fmt.Sprintf("The %s, as the hive stores it. Omit to change only enabled, tags or comment.", p.Noun))),
 			mcp.WithString("etag", mcp.Description("Optional: the etag read with the record; the write is refused if the record changed since.")),
 			WithMetadataOverrideParams(),
+			p.withConfirm("Set to true only after the user saw the impact that a call without it returned."),
 			mcp.WithReadOnlyHintAnnotation(false),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -106,7 +171,7 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 			if err != nil {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
-			return setProductRecord(org, p.Hive, name, p.Noun, args)
+			return setProductRecord(org, p, name, args)
 		},
 	})
 
@@ -116,8 +181,9 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 		Profile:     p.Profile,
 		RequiresOID: true,
 		Schema: mcp.NewTool(p.DeleteTool,
-			mcp.WithDescription(fmt.Sprintf("%s Delete one %s. Not reversible.%s", p.About, p.Noun, tail)),
+			mcp.WithDescription(fmt.Sprintf("%s Delete one %s. Not reversible.%s%s", p.About, p.Noun, p.DeleteCheck, tail)),
 			mcp.WithString("name", mcp.Required(), mcp.Description(fmt.Sprintf("The %s's record name.", p.Noun))),
+			p.withConfirm("Without it nothing is deleted and the answer is the impact. Set to true only after the user saw it."),
 			mcp.WithReadOnlyHintAnnotation(false),
 		),
 		Handler: func(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
@@ -129,10 +195,18 @@ func RegisterProductRecordTools(p ProductRecordTools) {
 			if err != nil {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
+			found, errResult := p.check(org, RecordChange{Name: name, Delete: true}, args)
+			if errResult != nil {
+				return errResult, nil
+			}
 			if _, err := NewClient(org).Remove(lc.HiveArgs{HiveName: p.Hive, PartitionKey: org.GetOID(), Key: name}); err != nil {
 				return tools.ErrorResultf("failed to delete %s %q: %v", p.Noun, name, err), nil
 			}
-			return tools.SuccessResult(map[string]interface{}{"deleted": name, "hive": p.Hive}), nil
+			result := map[string]interface{}{"deleted": name, "hive": p.Hive}
+			if found.Impact != nil {
+				result["impact"] = found.Impact
+			}
+			return tools.SuccessResult(result), nil
 		},
 	})
 }
@@ -189,7 +263,7 @@ func RegisterProductConfigTools(p ProductConfigTools) {
 			if err != nil {
 				return tools.ErrorResultf("failed to get organization: %v", err), nil
 			}
-			return setProductRecord(org, extensionConfigHive, p.Extension, "configuration", args)
+			return setProductRecord(org, ProductRecordTools{Hive: extensionConfigHive, Noun: "configuration"}, p.Extension, args)
 		},
 	})
 }
@@ -228,7 +302,8 @@ func getProductRecord(org *lc.Organization, hiveName, name, noun string) (*mcp.C
 	}), nil
 }
 
-func setProductRecord(org *lc.Organization, hiveName, name, noun string, args map[string]interface{}) (*mcp.CallToolResult, error) {
+func setProductRecord(org *lc.Organization, p ProductRecordTools, name string, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	hiveName, noun := p.Hive, p.Noun
 	var data map[string]interface{}
 	if v, present := args["data"]; present && v != nil {
 		d, ok := v.(map[string]interface{})
@@ -249,24 +324,38 @@ func setProductRecord(org *lc.Organization, hiveName, name, noun string, args ma
 	if err != nil {
 		return tools.ErrorResult(err.Error()), nil
 	}
+	if data == nil && overrides.IsEmpty() {
+		return tools.ErrorResult("give data, or at least one of enabled, tags or comment"), nil
+	}
+	found, errResult := p.check(org, RecordChange{Name: name, Data: data, Enabled: overrides.Enabled}, args)
+	if errResult != nil {
+		return errResult, nil
+	}
+	if etag == "" {
+		etag = found.ETag
+	}
 	if data == nil {
 		// Metadata only: enable, disable, tag or comment the record without rewriting its data.
-		if overrides.IsEmpty() {
-			return tools.ErrorResult("give data, or at least one of enabled, tags or comment"), nil
-		}
 		err := SetRecordMetadataIf(org, hiveName, org.GetOID(), name, etag, func(existing lc.UsrMtd) lc.UsrMtd {
 			return MergeUsrMtd(existing, overrides)
 		})
 		if err != nil {
 			return tools.ErrorResultf("failed to update the metadata of %s %q: %v", noun, name, err), nil
 		}
-		return tools.SuccessResult(map[string]interface{}{"written": name, "hive": hiveName, "metadata_only": true}), nil
+		result := map[string]interface{}{"written": name, "hive": hiveName, "metadata_only": true}
+		if found.Impact != nil {
+			result["impact"] = found.Impact
+		}
+		return tools.SuccessResult(result), nil
 	}
 	warning, err := SetRecord(org, RecordWrite{HiveName: hiveName, Key: name, Data: lc.Dict(data), Overrides: overrides, ETag: etag})
 	if err != nil {
 		return tools.ErrorResultf("failed to write %s %q: %v", noun, name, err), nil
 	}
 	result := map[string]interface{}{"written": name, "hive": hiveName}
+	if found.Impact != nil {
+		result["impact"] = found.Impact
+	}
 	if warning != "" {
 		result["warning"] = warning
 	}

@@ -168,8 +168,8 @@ The server organizes tools into profiles for different use cases:
 | **deception_readonly** | Deception reads | Plan, coverage, decoys, hosts, tests, hits, readers, drops and the board; drop paste values excluded |
 | **mitigation** | Mitigations | CVE exposure, catalog install, records, validation, audits, proposals and approvals, monitoring, promotion, removal and configuration |
 | **mitigation_readonly** | Mitigations reads | Status, pipeline, proposals, catalog, exposure, authoring kit, record validation, records and configuration |
-| **app_control** | Application Control and Network Control | Observations and their triage, allow rules, readiness, and the policies and rules of both products |
-| **app_control_readonly** | Application and Network Control reads | Observations, readiness, signers, policies and rules |
+| **app_control** | Endpoint Control | Policies and rules for programs and the network, what happens on a machine and why, the impact of a policy change, observations and their triage, allow rules, readiness |
+| **app_control_readonly** | Endpoint Control reads | Policies, rules, machine checks, impact, observations, readiness and signers |
 | **workflows** (off by default) | Workflows runs | Start runs (keyed signal-or-start, delay, flush), cancel and signal runs, and every read: activation status, releases, reviews, runs, jobs, events, run graphs, health, key queues, operations and monitor alerts. No approval decisions or policy writes; authoring and publishing stay in the CLI and infrastructure as code. Available only when the server runs with `WORKFLOWS_ENABLED=true`; see [docs/WORKFLOWS.md](docs/WORKFLOWS.md) |
 | **workflows_readonly** (off by default) | Workflows reads | Activation status, current release and history, reviews awaiting a reviewer, runs, jobs, events, run graphs, health, key queues, operations and monitor alerts |
 | **workflows_approval** (off by default) | Workflow approvals | Inspect runs and a pending approval, and approve or deny it |
@@ -287,7 +287,7 @@ switches the lane needs, and why `cloudsec_code_findings` requires a repository:
 Start with [docs/SECURITY-PRODUCTS.md](docs/SECURITY-PRODUCTS.md) for product
 profiles, exact permissions, pilot setup and a first investigation. The dedicated
 [MailSec guide](docs/MAIL-SECURITY.md) maps message triage and onboarding diagnostics
-to tools. Deception, Mitigations, Application Control and Network Control have
+to tools. Deception, Mitigations and Endpoint Control have
 [their own guide](docs/DECEPTION-MITIGATIONS-APP-CONTROL.md). Inspect the client's tool list after connecting; product subscriptions,
 permissions and backend capabilities are configured separately.
 
