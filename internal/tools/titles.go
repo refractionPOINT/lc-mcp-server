@@ -47,13 +47,12 @@ var titleWords = map[string]string{
 
 // titlePrefixes names the product a group of tools belongs to.
 var titlePrefixes = []struct{ name, title string }{
-	{"app_control_", "Application Control: "},
+	{"app_control_", "Endpoint Control: "},
 	{"cloudsec_code_", "Code Security: "},
 	{"cloudsec_", "Cloud Security: "},
 	{"deception_", "Deception: "},
 	{"mailsec_", "Email Security: "},
 	{"mitigation_", "Mitigations: "},
-	{"network_control_", "Network Control: "},
 	{"vulnerability_", "Vulnerabilities: "},
 	{"workflow_", "Workflows: "},
 	{"workflows_", "Workflows: "},

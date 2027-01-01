@@ -62,32 +62,26 @@ var toolAnnotations = map[string]Annotation{
 	"terminate_ai_session":       destroy().Idem(), // org.AI().TerminateSession cancels a running session; repeat is no-op
 	// --- api ---
 	"lc_call_tool": destroy().Open(), // Dispatcher via tools.CallTool to any registered tool; per-target scope check but worst case mutating+open world
-	// --- appcontrol (ext-app-control: Application Control and Network Control) ---
-	"app_control_allow_observations":      write(),          // ext allow_observations writes app_control_rule allow (and installer) records for the selection; additive, dry_run returns the plan only; plan_digest guards the apply
-	"app_control_delete_policy":           destroy().Idem(), // hive DELETE app_control_policy record; irreversible
-	"app_control_delete_rule":             destroy().Idem(), // hive DELETE app_control_rule record (removing a deny rule loosens enforcement); irreversible
+	// --- appcontrol (ext-app-control: Endpoint Control) ---
+	"app_control_allow_observations":      write(),          // ext allow_observations writes endpoint_control_rule allow (and trusted installer) records for the selection; additive, dry_run returns the plan only; plan_digest guards the apply
+	"app_control_check":                   read(),           // ext check evaluates the saved records for one machine; changes nothing
+	"app_control_delete_policy":           destroy().Idem(), // hive DELETE endpoint_control_policy record, only with confirm (without it: the impact); irreversible, and machines no other policy covers lose protection
+	"app_control_delete_rule":             destroy().Idem(), // hive DELETE endpoint_control_rule record (removing a block rule loosens enforcement); irreversible
+	"app_control_get_impact":              read(),           // ext impact counts the sensors a policy change would touch; changes nothing
 	"app_control_get_observation":         read(),           // ext get_observation read
 	"app_control_get_observation_summary": read(),           // ext get_observation_summary read
-	"app_control_get_policy":              read(),           // hive GET app_control_policy record
+	"app_control_get_policy":              read(),           // hive GET endpoint_control_policy record
 	"app_control_get_readiness":           read(),           // ext get_readiness read (estimate over observations)
-	"app_control_get_rule":                read(),           // hive GET app_control_rule record
+	"app_control_get_rule":                read(),           // hive GET endpoint_control_rule record
 	"app_control_get_status":              read(),           // ext get_status reads the org's ext-exfil config; changes nothing
 	"app_control_list_observation_hosts":  read(),           // ext list_observation_hosts keyset-paged read
 	"app_control_list_observations":       read(),           // ext list_observations keyset-paged read
-	"app_control_list_policies":           read(),           // hive list app_control_policy, paged
-	"app_control_list_rules":              read(),           // hive list app_control_rule, paged
+	"app_control_list_policies":           read(),           // hive list endpoint_control_policy, paged
+	"app_control_list_rules":              read(),           // hive list endpoint_control_rule, paged
 	"app_control_list_signers":            read(),           // ext list_signers keyset-paged read
 	"app_control_set_observation_status":  destroy().Idem(), // ext set_observation_status overwrites the triage status of the selection; same args converge
-	"app_control_set_policy":              destroy().Idem(), // hive SET app_control_policy creates or replaces a policy (mode/stance decide what is blocked on the fleet); same data repeat is a no-op
-	"app_control_set_rule":                destroy().Idem(), // hive SET app_control_rule creates or replaces a rule; same data repeat is a no-op
-	"network_control_delete_policy":       destroy().Idem(), // hive DELETE network_control_policy record; irreversible
-	"network_control_delete_rule":         destroy().Idem(), // hive DELETE network_control_rule record; irreversible
-	"network_control_get_policy":          read(),           // hive GET network_control_policy record
-	"network_control_get_rule":            read(),           // hive GET network_control_rule record
-	"network_control_list_policies":       read(),           // hive list network_control_policy, paged
-	"network_control_list_rules":          read(),           // hive list network_control_rule, paged
-	"network_control_set_policy":          destroy().Idem(), // hive SET network_control_policy creates or replaces a policy; same data repeat is a no-op
-	"network_control_set_rule":            destroy().Idem(), // hive SET network_control_rule creates or replaces a rule; same data repeat is a no-op
+	"app_control_set_policy":              destroy().Idem(), // hive SET endpoint_control_policy creates or replaces a policy (modes and defaults decide what is blocked on the fleet), with confirm when machines lose protection; same data repeat is a no-op
+	"app_control_set_rule":                destroy().Idem(), // hive SET endpoint_control_rule creates or replaces a rule; same data repeat is a no-op
 	// --- artifacts ---
 	"get_artifact":   read(), // GET of artifact metadata/signed URL, or ExportArtifact download; no state change
 	"list_artifacts": read(), // GenericGETRequest insight/{oid}/artifacts listing only

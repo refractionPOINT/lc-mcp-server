@@ -40,7 +40,7 @@ func listProfileTools(t *testing.T, path string) []string {
 	return names
 }
 
-// The Deception, Mitigations and App/Network Control endpoints serve their own tools, and their read-only
+// The Deception, Mitigations and Endpoint Control endpoints serve their own tools, and their read-only
 // endpoints none of the writes (nor Deception's drop paste values).
 func TestProductCoverageProfileDiscovery(t *testing.T) {
 	for _, c := range []struct {
@@ -63,8 +63,8 @@ func TestProductCoverageProfileDiscovery(t *testing.T) {
 		},
 		{
 			profile: "app_control",
-			reads:   []string{"app_control_list_observations", "app_control_list_policies", "network_control_list_rules"},
-			writes:  []string{"app_control_allow_observations", "app_control_set_policy", "network_control_set_rule"},
+			reads:   []string{"app_control_list_observations", "app_control_list_policies", "app_control_check", "app_control_get_impact"},
+			writes:  []string{"app_control_allow_observations", "app_control_set_policy", "app_control_set_rule"},
 			foreign: "mitigation_approve",
 		},
 	} {
